@@ -17,6 +17,7 @@ mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
 
 cp ".build/release/PhotoLibrary" "$CONTENTS/MacOS/PhotoLibrary"
 cp LICENSE "$CONTENTS/Resources/LICENSE"
+cp assets/AppIcon.icns "$CONTENTS/Resources/AppIcon.icns"
 
 cat > "$CONTENTS/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -27,6 +28,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 <key>CFBundleName</key><string>照片库</string>
 <key>CFBundleDisplayName</key><string>照片库</string>
 <key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleShortVersionString</key><string>$APP_VERSION</string>
 <key>CFBundleVersion</key><string>$APP_VERSION</string>
 <key>LSMinimumSystemVersion</key><string>13.0</string>
