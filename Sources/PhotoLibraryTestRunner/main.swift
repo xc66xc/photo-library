@@ -517,6 +517,35 @@ private func testVersionOneDatabaseMigratesToMediaSchema() async throws {
     try expect(snapshot.photos[0].motionStorageName == nil, "旧照片不应有配对视频")
 }
 
+private func testRecursiveFolderImportSkipsHiddenAndUnsupportedFiles() async throws {
+    let harness = try await makeHarness()
+    defer { try? FileManager.default.removeItem(at: harness.root) }
+    let folder = harness.sources.appendingPathComponent("待导入", isDirectory: true)
+    let nested = folder.appendingPathComponent("子目录", isDirectory: true)
+    let deep = nested.appendingPathComponent("更深一层", isDirectory: true)
+    for directory in [folder, nested, deep] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+
+    _ = try makeJPEG(named: "普通照片.jpg", color: (0.2, 0.5, 0.8), in: folder)
+    _ = try makeJPEG(named: "IMG_5000.jpg", color: (0.8, 0.5, 0.2), in: nested)
+    _ = try makeMOV(named: "IMG_5000.mov", in: nested)
+    _ = try makeMOV(named: "片段.mov", in: deep)
+    _ = try makeJPEG(named: ".隐藏照片.jpg", color: (0.3, 0.3, 0.3), in: nested)
+    try "说明".write(to: folder.appendingPathComponent("说明.txt"), atomically: true, encoding: .utf8)
+
+    let result = await harness.service.importPhotos(from: [folder])
+    try expect(result.failures.isEmpty, "文件夹导入不应因为无关文件而失败：\(result.failures)")
+    try expect(result.imported.count == 3, "应递归导入照片、Live Photo 和视频共 3 项")
+    try expect(result.imported.filter { $0.mediaKind == .photo }.count == 1, "应导入 1 张普通照片")
+    try expect(result.imported.filter { $0.mediaKind == .livePhoto }.count == 1, "应导入 1 个 Live Photo")
+    try expect(result.imported.filter { $0.mediaKind == .video }.count == 1, "应导入 1 个视频")
+    try expect(
+        !result.imported.contains(where: { $0.originalName == ".隐藏照片.jpg" }),
+        "隐藏文件不应导入"
+    )
+}
+
 private extension Optional {
     func unwrap(_ message: String) throws -> Wrapped {
         guard let self else {
@@ -538,7 +567,8 @@ private struct PhotoLibraryTestRunner {
             ("数据库缺失时不删除原图", testMissingDatabaseNeverDeletesExistingOriginals),
             ("ZIP 反斜杠路径校验", testBackslashFolderNameIsRejected),
             ("视频与 Live Photo 导入导出删除", testVideoAndLivePhotoImportExportAndDelete),
-            ("v1 数据库迁移到媒体模型", testVersionOneDatabaseMigratesToMediaSchema)
+            ("v1 数据库迁移到媒体模型", testVersionOneDatabaseMigratesToMediaSchema),
+            ("递归文件夹导入", testRecursiveFolderImportSkipsHiddenAndUnsupportedFiles)
         ]
 
         var failures = 0

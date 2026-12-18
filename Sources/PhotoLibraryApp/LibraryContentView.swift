@@ -56,6 +56,14 @@ struct LibraryContentView: View {
                     .buttonStyle(PanelButtonStyle(prominent: true))
                     .disabled(model.isImporting || model.isExporting)
 
+                    Button {
+                        model.chooseFolderAndImport()
+                    } label: {
+                        Label("导入文件夹", systemImage: "folder.badge.plus")
+                    }
+                    .buttonStyle(PanelButtonStyle())
+                    .disabled(model.isImporting || model.isExporting)
+
                     Button("全量导出") {
                         model.presentExportSheet(mode: .all)
                     }
@@ -333,12 +341,21 @@ private struct EmptyLibraryView: View {
                 .foregroundStyle(AppTheme.textSoft)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 360)
-            Button {
-                model.chooseAndImport()
-            } label: {
-                Label("导入第一批媒体", systemImage: "square.and.arrow.down")
+            HStack(spacing: 9) {
+                Button {
+                    model.chooseAndImport()
+                } label: {
+                    Label("导入第一批媒体", systemImage: "square.and.arrow.down")
+                }
+                .buttonStyle(PanelButtonStyle(prominent: true))
+
+                Button {
+                    model.chooseFolderAndImport()
+                } label: {
+                    Label("导入整个文件夹", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(PanelButtonStyle())
             }
-            .buttonStyle(PanelButtonStyle(prominent: true))
             .controlSize(.large)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

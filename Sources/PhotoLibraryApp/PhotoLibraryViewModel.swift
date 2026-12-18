@@ -436,8 +436,25 @@ final class PhotoLibraryViewModel: ObservableObject {
         panel.prompt = "导入"
         panel.allowedContentTypes = [.image, .movie]
         panel.allowsMultipleSelection = true
-        panel.canChooseDirectories = false
+        panel.canChooseDirectories = true
         panel.canChooseFiles = true
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        guard !urls.isEmpty else { return }
+        importTask = Task { [weak self] in
+            await self?.importPhotos(from: urls)
+        }
+    }
+
+    func chooseFolderAndImport() {
+        let panel = NSOpenPanel()
+        panel.title = "选择要导入的文件夹"
+        panel.prompt = "导入整个文件夹"
+        panel.message = "文件夹及子文件夹中的照片、视频和 Live Photo 都会导入到“未分类”。"
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
         guard !urls.isEmpty else { return }
@@ -558,6 +575,14 @@ final class PhotoLibraryViewModel: ObservableObject {
             alert = AppAlert(
                 title: "已取消导入",
                 message: "取消前已成功导入 \(result.imported.count) 项媒体，其余项目未加入媒体库。"
+            )
+            return
+        }
+
+        if result.imported.isEmpty && result.failures.isEmpty {
+            alert = AppAlert(
+                title: "没有可导入的媒体",
+                message: "所选文件夹中没有找到支持的照片、视频或 Live Photo。"
             )
             return
         }

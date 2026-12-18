@@ -46,9 +46,11 @@ public actor PhotoLibraryService {
         from sourceURLs: [URL],
         onProgress: (@Sendable (ImportProgress) -> Void)? = nil
     ) async -> ImportResult {
-        let groups = makeImportGroups(from: sourceURLs)
+        let expansion = expandImportInputs(from: sourceURLs)
+        let groups = makeImportGroups(from: expansion.urls)
+        let totalCount = groups.count + expansion.failures.count
         var imported: [Photo] = []
-        var failures: [ImportFailure] = []
+        var failures = expansion.failures
 
         for (index, group) in groups.enumerated() {
             if Task.isCancelled {
@@ -57,8 +59,8 @@ public actor PhotoLibraryService {
             }
             onProgress?(
                 ImportProgress(
-                    completed: index,
-                    total: groups.count,
+                    completed: expansion.failures.count + index,
+                    total: totalCount,
                     currentFileName: group.displayName
                 )
             )
@@ -87,7 +89,7 @@ public actor PhotoLibraryService {
         onProgress?(
             ImportProgress(
                 completed: imported.count + failures.count,
-                total: groups.count,
+                total: totalCount,
                 currentFileName: ""
             )
         )
@@ -95,6 +97,58 @@ public actor PhotoLibraryService {
             "import finished imported=\(imported.count) failed=\(failures.count)"
         )
         return ImportResult(imported: imported, failures: failures)
+    }
+
+    private func expandImportInputs(
+        from sourceURLs: [URL]
+    ) -> (urls: [URL], failures: [ImportFailure]) {
+        var expanded: [URL] = []
+        var failures: [ImportFailure] = []
+
+        for sourceURL in sourceURLs {
+            var isDirectory: ObjCBool = false
+            guard fileManager.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else {
+                expanded.append(sourceURL)
+                continue
+            }
+
+            var folderFiles: [URL] = []
+            let enumerator = fileManager.enumerator(
+                at: sourceURL,
+                includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                errorHandler: { url, _ in
+                    failures.append(
+                        ImportFailure(
+                            fileName: url.lastPathComponent,
+                            message: "无法读取这个文件夹。"
+                        )
+                    )
+                    return true
+                }
+            )
+            while let item = enumerator?.nextObject() as? URL {
+                guard let values = try? item.resourceValues(
+                    forKeys: [.isRegularFileKey, .isSymbolicLinkKey]
+                ),
+                values.isRegularFile == true,
+                values.isSymbolicLink != true,
+                isStillImage(item) || isMovie(item) else {
+                    continue
+                }
+                folderFiles.append(item)
+            }
+
+            expanded.append(
+                contentsOf: folderFiles.sorted {
+                    $0.standardizedFileURL.path.localizedStandardCompare(
+                        $1.standardizedFileURL.path
+                    ) == .orderedAscending
+                }
+            )
+        }
+        return (expanded, failures)
     }
 
     @discardableResult
