@@ -1,0 +1,334 @@
+import AppKit
+import PhotoLibraryCore
+import SwiftUI
+
+struct LibraryContentView: View {
+    @EnvironmentObject private var model: PhotoLibraryViewModel
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 186, maximum: 248), spacing: 14, alignment: .top)
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider().overlay(AppTheme.borderSoft)
+
+            if model.snapshot.photos.isEmpty {
+                EmptyLibraryView()
+            } else if model.visiblePhotos.isEmpty {
+                EmptyFolderView()
+            } else {
+                photoGrid
+            }
+        }
+        .background(AppTheme.canvas)
+    }
+
+    private var header: some View {
+        VStack(spacing: 15) {
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(model.currentTitle)
+                        .font(.system(size: 25, weight: .bold))
+                        .foregroundStyle(AppTheme.text)
+                        .lineLimit(1)
+                    if let path = model.currentTitleDetail {
+                        Text(path)
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AppTheme.textSoft)
+                            .lineLimit(1)
+                    } else {
+                        Text("共 \(model.totalPhotoCount) 张 · 已分类 \(model.classifiedCount) · 未分类 \(model.unclassifiedCount)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(AppTheme.textSoft)
+                    }
+                }
+
+                Spacer()
+
+                HStack(spacing: 8) {
+                    Button {
+                        model.chooseAndImport()
+                    } label: {
+                        Label("导入照片", systemImage: "square.and.arrow.down")
+                    }
+                    .buttonStyle(PanelButtonStyle(prominent: true))
+                    .disabled(model.isImporting || model.isExporting)
+
+                    Button("全量导出") {
+                        model.presentExportSheet(mode: .all)
+                    }
+                    .buttonStyle(PanelButtonStyle())
+                    .disabled(model.isImporting || model.isExporting)
+
+                    Button("分类导出") {
+                        model.presentExportSheet(mode: .categories)
+                    }
+                    .buttonStyle(PanelButtonStyle())
+                    .disabled(model.isImporting || model.isExporting)
+                }
+            }
+
+            HStack {
+                HStack(spacing: 3) {
+                    filterButton(.all, count: model.totalPhotoCount)
+                    filterButton(.classified, count: model.classifiedCount)
+                    filterButton(.unclassified, count: model.unclassifiedCount)
+                }
+                .padding(3)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(AppTheme.sidebar)
+                )
+
+                Spacer()
+
+                Text("按导入时间 · 最新在前")
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppTheme.textSoft)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 20)
+        .padding(.bottom, 14)
+        .background(AppTheme.surface.opacity(0.78))
+    }
+
+    private func filterButton(_ filter: PhotoFilter, count: Int) -> some View {
+        Button {
+            model.filter = filter
+        } label: {
+            HStack(spacing: 5) {
+                Text(filter.title)
+                Text("\(count)")
+                    .fontWeight(.semibold)
+            }
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(model.filter == filter ? AppTheme.text : AppTheme.textSoft)
+            .padding(.horizontal, 10)
+            .frame(height: 27)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(model.filter == filter ? AppTheme.surface : Color.clear)
+                    .shadow(
+                        color: model.filter == filter ? Color.black.opacity(0.1) : Color.clear,
+                        radius: 2,
+                        y: 1
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var photoGrid: some View {
+        ScrollView {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 18) {
+                ForEach(model.visiblePhotos) { photo in
+                    PhotoCardView(
+                        photo: photo,
+                        path: model.folderPath(for: photo.folderID),
+                        isSelected: model.selectedPhotoIDs.contains(photo.id)
+                    )
+                    .environmentObject(model)
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 18)
+            .padding(.bottom, 28)
+        }
+        .background(AppTheme.canvas)
+    }
+}
+
+private struct PhotoCardView: View {
+    let photo: Photo
+    let path: String?
+    let isSelected: Bool
+    @EnvironmentObject private var model: PhotoLibraryViewModel
+    @State private var image: NSImage?
+
+    private var targetPhotoIDs: [UUID] {
+        model.selectedPhotoIDs.contains(photo.id)
+            ? Array(model.selectedPhotoIDs)
+            : [photo.id]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                Rectangle()
+                    .fill(AppTheme.sidebar)
+
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .transition(.opacity)
+                } else {
+                    Image(systemName: "photo")
+                        .font(.system(size: 25, weight: .light))
+                        .foregroundStyle(AppTheme.textFaint.opacity(0.75))
+                }
+            }
+            .aspectRatio(4 / 3, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(Color.black.opacity(0.08), lineWidth: 1)
+            )
+            .overlay {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .stroke(AppTheme.accent, lineWidth: 3)
+                        .padding(-4)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if isSelected {
+                    ZStack {
+                        Circle().fill(AppTheme.accent)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 22, height: 22)
+                    .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                    .padding(10)
+                }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !photo.story.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Image(systemName: "text.bubble.fill")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: 25, height: 25)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.black.opacity(0.58))
+                        )
+                        .padding(9)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                if let path {
+                    Label(path, systemImage: "folder")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(AppTheme.text.opacity(0.72))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                } else {
+                    Text("未分类")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AppTheme.textSoft)
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(AppTheme.sidebar)
+                        )
+                }
+
+                HStack(spacing: 4) {
+                    Text(photo.originalName)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("·")
+                    Text(displayDate)
+                }
+                .font(.system(size: 10))
+                .foregroundStyle(AppTheme.textFaint)
+            }
+            .padding(.top, 8)
+        }
+        .padding(.bottom, 1)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            model.selectPhoto(photo, modifiers: NSEvent.modifierFlags)
+        }
+        .task(id: photo.id) {
+            image = await model.thumbnail(for: photo)
+        }
+        .contextMenu {
+            Button("更换文件夹…") {
+                model.presentMoveSheet(photoIDs: targetPhotoIDs)
+            }
+            if photo.folderID != nil {
+                Button("移出分类") {
+                    Task { await model.removePhotosFromFolders(ids: targetPhotoIDs) }
+                }
+            }
+            Divider()
+            Button("删除照片…", role: .destructive) {
+                model.presentDeletePhotos(ids: targetPhotoIDs)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(photo.originalName)，\(path ?? "未分类")")
+    }
+
+    private var displayDate: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: photo.capturedAt ?? photo.importedAt)
+    }
+}
+
+private struct EmptyLibraryView: View {
+    @EnvironmentObject private var model: PhotoLibraryViewModel
+
+    var body: some View {
+        VStack(spacing: 16) {
+            ZStack {
+                Circle()
+                    .fill(AppTheme.accentSoft)
+                    .frame(width: 78, height: 78)
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.system(size: 31, weight: .medium))
+                    .foregroundStyle(AppTheme.accent)
+            }
+            Text("还没有照片")
+                .font(.system(size: 21, weight: .bold))
+            Text("导入第一批照片后，它们会先出现在“所有照片”中并标记为未分类。")
+                .font(.system(size: 12))
+                .foregroundStyle(AppTheme.textSoft)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 360)
+            Button {
+                model.chooseAndImport()
+            } label: {
+                Label("导入第一批照片", systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(PanelButtonStyle(prominent: true))
+            .controlSize(.large)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppTheme.canvas)
+    }
+}
+
+private struct EmptyFolderView: View {
+    @EnvironmentObject private var model: PhotoLibraryViewModel
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "folder")
+                .font(.system(size: 38, weight: .light))
+                .foregroundStyle(AppTheme.textFaint)
+            Text(model.activeFolderID == nil ? "当前筛选下没有照片" : "这个文件夹还是空的")
+                .font(.system(size: 17, weight: .semibold))
+            Text(model.activeFolderID == nil ? "切换上方筛选查看其他照片。" : "在“所有照片”中选择照片，然后使用“更换文件夹”移动到这里。")
+                .font(.system(size: 12))
+                .foregroundStyle(AppTheme.textSoft)
+            if model.activeFolderID == nil, model.filter != .all {
+                Button("查看全部照片") {
+                    model.filter = .all
+                }
+                .buttonStyle(PanelButtonStyle())
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(AppTheme.canvas)
+    }
+}
