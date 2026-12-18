@@ -1,0 +1,35 @@
+# Local-only product notes, design sources, and scratch files
+/workspace/
+/mockups/
+/local/
+AGENTS.md
+agent.md
+
+# System and editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+
+# Dependencies, build output, logs, and local secrets
+node_modules/
+target/
+dist/
+build/
+DerivedData/
+*.log
+.env
+.env.*
+!.env.example
+
+# Signing and local application data
+*.p12
+*.mobileprovision
+*.provisionprofile
+*.key
+*.sqlite
+*.sqlite3
+*.db
+
