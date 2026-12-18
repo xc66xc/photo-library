@@ -15,6 +15,7 @@ Thumbs.db
 
 # Dependencies, build output, logs, and local secrets
 node_modules/
+.build/
 target/
 dist/
 build/

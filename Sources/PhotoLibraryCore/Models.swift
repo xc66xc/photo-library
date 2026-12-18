@@ -1,0 +1,211 @@
+import Foundation
+
+public struct PhotoFolder: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public var parentID: UUID?
+    public var name: String
+    public let createdAt: Date
+    public var updatedAt: Date
+
+    public init(
+        id: UUID = UUID(),
+        parentID: UUID? = nil,
+        name: String,
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.parentID = parentID
+        self.name = name
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct Photo: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public var folderID: UUID?
+    public let originalName: String
+    public let storageName: String
+    public let thumbnailName: String
+    public var story: String
+    public let importedAt: Date
+    public let capturedAt: Date?
+    public let width: Int
+    public let height: Int
+    public let fileSize: Int64
+
+    public init(
+        id: UUID = UUID(),
+        folderID: UUID? = nil,
+        originalName: String,
+        storageName: String,
+        thumbnailName: String,
+        story: String = "",
+        importedAt: Date = Date(),
+        capturedAt: Date? = nil,
+        width: Int,
+        height: Int,
+        fileSize: Int64
+    ) {
+        self.id = id
+        self.folderID = folderID
+        self.originalName = originalName
+        self.storageName = storageName
+        self.thumbnailName = thumbnailName
+        self.story = story
+        self.importedAt = importedAt
+        self.capturedAt = capturedAt
+        self.width = width
+        self.height = height
+        self.fileSize = fileSize
+    }
+}
+
+public struct LibrarySnapshot: Sendable {
+    public var photos: [Photo]
+    public var folders: [PhotoFolder]
+
+    public init(photos: [Photo] = [], folders: [PhotoFolder] = []) {
+        self.photos = photos
+        self.folders = folders
+    }
+
+    public static let empty = LibrarySnapshot()
+
+    public func children(of parentID: UUID?) -> [PhotoFolder] {
+        folders
+            .filter { $0.parentID == parentID }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    public func folderPathComponents(for folderID: UUID?) -> [String] {
+        guard let folderID else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: folders.map { ($0.id, $0) })
+        var components: [String] = []
+        var seen = Set<UUID>()
+        var currentID: UUID? = folderID
+
+        while let id = currentID, let folder = byID[id], seen.insert(id).inserted {
+            components.append(folder.name)
+            currentID = folder.parentID
+        }
+
+        return components.reversed()
+    }
+
+    public func folderPath(for folderID: UUID?) -> String? {
+        let components = folderPathComponents(for: folderID)
+        return components.isEmpty ? nil : components.joined(separator: " / ")
+    }
+
+    public func descendantFolderIDs(of folderID: UUID) -> Set<UUID> {
+        var result = Set<UUID>()
+        var pending = [folderID]
+
+        while let current = pending.popLast() {
+            for child in folders where child.parentID == current {
+                if result.insert(child.id).inserted {
+                    pending.append(child.id)
+                }
+            }
+        }
+
+        return result
+    }
+}
+
+public struct ImportFailure: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    public let fileName: String
+    public let message: String
+
+    public init(id: UUID = UUID(), fileName: String, message: String) {
+        self.id = id
+        self.fileName = fileName
+        self.message = message
+    }
+}
+
+public struct ImportResult: Sendable {
+    public let imported: [Photo]
+    public let failures: [ImportFailure]
+
+    public init(imported: [Photo], failures: [ImportFailure]) {
+        self.imported = imported
+        self.failures = failures
+    }
+}
+
+public struct ImportProgress: Sendable {
+    public let completed: Int
+    public let total: Int
+    public let currentFileName: String
+
+    public init(completed: Int, total: Int, currentFileName: String) {
+        self.completed = completed
+        self.total = total
+        self.currentFileName = currentFileName
+    }
+}
+
+public struct FolderDeletionResult: Sendable {
+    public let removedFolderCount: Int
+    public let unclassifiedPhotoCount: Int
+
+    public init(removedFolderCount: Int, unclassifiedPhotoCount: Int) {
+        self.removedFolderCount = removedFolderCount
+        self.unclassifiedPhotoCount = unclassifiedPhotoCount
+    }
+}
+
+public enum ExportMode: String, Sendable, CaseIterable {
+    case all
+    case categories
+}
+
+public struct ExportResult: Sendable {
+    public let archiveURL: URL
+    public let photoCount: Int
+    public let folderCount: Int
+
+    public init(archiveURL: URL, photoCount: Int, folderCount: Int) {
+        self.archiveURL = archiveURL
+        self.photoCount = photoCount
+        self.folderCount = folderCount
+    }
+}
+
+public enum PhotoLibraryError: LocalizedError, Sendable {
+    case invalidFolderName
+    case duplicateFolderName
+    case folderNotFound
+    case unreadableImage(String)
+    case thumbnailCreationFailed(String)
+    case storageFailure(String)
+    case databaseFailure(String)
+    case noFolders
+    case emptyLibrary
+    case exportFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidFolderName:
+            return "文件夹名称不能为空，且不能包含“/”“:”或“\\”。"
+        case .duplicateFolderName:
+            return "同一级目录中已经存在同名文件夹。"
+        case .folderNotFound:
+            return "所选文件夹已不存在。"
+        case .unreadableImage(let name):
+            return "无法读取照片“\(name)”。文件可能已损坏或格式不受支持。"
+        case .thumbnailCreationFailed(let name):
+            return "无法为“\(name)”生成缩略图。"
+        case .storageFailure(let message), .databaseFailure(let message), .exportFailed(let message):
+            return message
+        case .noFolders:
+            return "还没有分类文件夹，请先建立分类。"
+        case .emptyLibrary:
+            return "照片库里还没有照片。"
+        }
+    }
+}
