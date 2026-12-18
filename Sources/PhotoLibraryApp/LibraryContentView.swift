@@ -39,7 +39,7 @@ struct LibraryContentView: View {
                             .foregroundStyle(AppTheme.textSoft)
                             .lineLimit(1)
                     } else {
-                        Text("共 \(model.totalPhotoCount) 张 · 已分类 \(model.classifiedCount) · 未分类 \(model.unclassifiedCount)")
+                        Text("共 \(model.totalPhotoCount) 项 · 已分类 \(model.classifiedCount) · 未分类 \(model.unclassifiedCount)")
                             .font(.system(size: 12))
                             .foregroundStyle(AppTheme.textSoft)
                     }
@@ -51,7 +51,7 @@ struct LibraryContentView: View {
                     Button {
                         model.chooseAndImport()
                     } label: {
-                        Label("导入照片", systemImage: "square.and.arrow.down")
+                        Label("导入媒体", systemImage: "square.and.arrow.down")
                     }
                     .buttonStyle(PanelButtonStyle(prominent: true))
                     .disabled(model.isImporting || model.isExporting)
@@ -156,22 +156,22 @@ private struct PhotoCardView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ZStack {
-                Rectangle()
-                    .fill(AppTheme.sidebar)
-
+            Rectangle()
+                .fill(AppTheme.sidebar)
+                .aspectRatio(4 / 3, contentMode: .fit)
+                .overlay {
                 if let image {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFill()
                         .transition(.opacity)
                 } else {
-                    Image(systemName: "photo")
+                    Image(systemName: placeholderSymbol)
                         .font(.system(size: 25, weight: .light))
                         .foregroundStyle(AppTheme.textFaint.opacity(0.75))
                 }
             }
-            .aspectRatio(4 / 3, contentMode: .fit)
+            .clipped()
             .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
@@ -208,6 +208,28 @@ private struct PhotoCardView: View {
                                 .fill(Color.black.opacity(0.58))
                         )
                         .padding(9)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if photo.mediaKind != .photo {
+                    HStack(spacing: 4) {
+                        Image(systemName: photo.mediaKind == .livePhoto ? "livephoto" : "play.fill")
+                            .font(.system(size: 9, weight: .bold))
+                        if photo.mediaKind == .livePhoto {
+                            Text("实况")
+                        }
+                        Text(model.formattedDuration(photo.duration))
+                            .monospacedDigit()
+                    }
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .frame(height: 23)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.black.opacity(0.62))
+                    )
+                    .padding(9)
                 }
             }
 
@@ -260,12 +282,28 @@ private struct PhotoCardView: View {
                 }
             }
             Divider()
-            Button("删除照片…", role: .destructive) {
+            Button("删除媒体…", role: .destructive) {
                 model.presentDeletePhotos(ids: targetPhotoIDs)
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(photo.originalName)，\(path ?? "未分类")")
+        .accessibilityLabel("\(kindLabel)，\(photo.originalName)，\(path ?? "未分类")")
+    }
+
+    private var placeholderSymbol: String {
+        switch photo.mediaKind {
+        case .photo: return "photo"
+        case .video: return "video"
+        case .livePhoto: return "livephoto"
+        }
+    }
+
+    private var kindLabel: String {
+        switch photo.mediaKind {
+        case .photo: return "照片"
+        case .video: return "视频"
+        case .livePhoto: return "实况照片"
+        }
     }
 
     private var displayDate: String {
@@ -288,9 +326,9 @@ private struct EmptyLibraryView: View {
                     .font(.system(size: 31, weight: .medium))
                     .foregroundStyle(AppTheme.accent)
             }
-            Text("还没有照片")
+            Text("还没有媒体")
                 .font(.system(size: 21, weight: .bold))
-            Text("导入第一批照片后，它们会先出现在“所有照片”中并标记为未分类。")
+            Text("导入照片或视频后，它们会先出现在“所有媒体”中并标记为未分类。")
                 .font(.system(size: 12))
                 .foregroundStyle(AppTheme.textSoft)
                 .multilineTextAlignment(.center)
@@ -298,7 +336,7 @@ private struct EmptyLibraryView: View {
             Button {
                 model.chooseAndImport()
             } label: {
-                Label("导入第一批照片", systemImage: "square.and.arrow.down")
+                Label("导入第一批媒体", systemImage: "square.and.arrow.down")
             }
             .buttonStyle(PanelButtonStyle(prominent: true))
             .controlSize(.large)
@@ -316,13 +354,13 @@ private struct EmptyFolderView: View {
             Image(systemName: "folder")
                 .font(.system(size: 38, weight: .light))
                 .foregroundStyle(AppTheme.textFaint)
-            Text(model.activeFolderID == nil ? "当前筛选下没有照片" : "这个文件夹还是空的")
+            Text(model.activeFolderID == nil ? "当前筛选下没有媒体" : "这个文件夹还是空的")
                 .font(.system(size: 17, weight: .semibold))
-            Text(model.activeFolderID == nil ? "切换上方筛选查看其他照片。" : "在“所有照片”中选择照片，然后使用“更换文件夹”移动到这里。")
+            Text(model.activeFolderID == nil ? "切换上方筛选查看其他媒体。" : "在“所有媒体”中选择项目，然后使用“更换文件夹”移动到这里。")
                 .font(.system(size: 12))
                 .foregroundStyle(AppTheme.textSoft)
             if model.activeFolderID == nil, model.filter != .all {
-                Button("查看全部照片") {
+                Button("查看全部媒体") {
                     model.filter = .all
                 }
                 .buttonStyle(PanelButtonStyle())

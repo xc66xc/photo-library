@@ -39,16 +39,14 @@ enum ZIPExporter {
             for photo in snapshot.photos.sorted(
                 by: { $0.originalName.localizedStandardCompare($1.originalName) == .orderedAscending }
             ) {
-                let sourceURL = paths.originalsURL.appendingPathComponent(photo.storageName)
-                guard fileManager.fileExists(atPath: sourceURL.path) else {
-                    throw PhotoLibraryError.exportFailed("照片“\(photo.originalName)”的原件已丢失。")
-                }
-                let name = uniqueFileName(
-                    originalName: safeComponent(photo.originalName),
+                try appendEntries(
+                    for: photo,
+                    pathPrefix: "",
                     directoryKey: "",
+                    paths: paths,
+                    entries: &entries,
                     usedNames: &usedNames
                 )
-                entries.append(Entry(name: name, sourceURL: sourceURL, isDirectory: false))
                 exportedPhotoCount += 1
             }
 
@@ -72,21 +70,14 @@ enum ZIPExporter {
                 let components = snapshot.folderPathComponents(for: folderID).map(safeComponent)
                 guard !components.isEmpty else { continue }
                 let directoryKey = components.joined(separator: "/").lowercased()
-                let sourceURL = paths.originalsURL.appendingPathComponent(photo.storageName)
-                guard fileManager.fileExists(atPath: sourceURL.path) else {
-                    throw PhotoLibraryError.exportFailed("照片“\(photo.originalName)”的原件已丢失。")
-                }
-                let fileName = uniqueFileName(
-                    originalName: safeComponent(photo.originalName),
+                let pathPrefix = components.joined(separator: "/") + "/"
+                try appendEntries(
+                    for: photo,
+                    pathPrefix: pathPrefix,
                     directoryKey: directoryKey,
+                    paths: paths,
+                    entries: &entries,
                     usedNames: &usedNames
-                )
-                entries.append(
-                    Entry(
-                        name: components.joined(separator: "/") + "/" + fileName,
-                        sourceURL: sourceURL,
-                        isDirectory: false
-                    )
                 )
                 exportedPhotoCount += 1
             }
@@ -132,6 +123,59 @@ enum ZIPExporter {
         )
     }
 
+    private static func appendEntries(
+        for photo: Photo,
+        pathPrefix: String,
+        directoryKey: String,
+        paths: PhotoLibraryPaths,
+        entries: inout [Entry],
+        usedNames: inout [String: Set<String>]
+    ) throws {
+        let fileManager = FileManager.default
+        let stillSource = paths.originalsURL.appendingPathComponent(photo.storageName)
+        guard fileManager.fileExists(atPath: stillSource.path) else {
+            throw PhotoLibraryError.exportFailed("照片“\(photo.originalName)”的原件已丢失。")
+        }
+
+        if photo.mediaKind == .livePhoto,
+           let motionStorageName = photo.motionStorageName,
+           let motionOriginalName = photo.motionOriginalName {
+            let motionSource = paths.originalsURL.appendingPathComponent(motionStorageName)
+            guard fileManager.fileExists(atPath: motionSource.path) else {
+                throw PhotoLibraryError.exportFailed("Live Photo“\(photo.originalName)”的配对视频已丢失。")
+            }
+            let names = uniqueLivePhotoNames(
+                stillOriginalName: safeComponent(photo.originalName),
+                motionOriginalName: safeComponent(motionOriginalName),
+                directoryKey: directoryKey,
+                usedNames: &usedNames
+            )
+            entries.append(
+                Entry(
+                    name: pathPrefix + names.still,
+                    sourceURL: stillSource,
+                    isDirectory: false
+                )
+            )
+            entries.append(
+                Entry(
+                    name: pathPrefix + names.motion,
+                    sourceURL: motionSource,
+                    isDirectory: false
+                )
+            )
+        } else {
+            let name = uniqueFileName(
+                originalName: safeComponent(photo.originalName),
+                directoryKey: directoryKey,
+                usedNames: &usedNames
+            )
+            entries.append(
+                Entry(name: pathPrefix + name, sourceURL: stillSource, isDirectory: false)
+            )
+        }
+    }
+
     private static func safeComponent(_ value: String) -> String {
         let cleaned = value
             .replacingOccurrences(of: "/", with: "／")
@@ -156,13 +200,59 @@ enum ZIPExporter {
         var candidate = safeName
         var suffix = 2
         var used = usedNames[directoryKey, default: []]
-        while used.contains(candidate.lowercased()) {
+        while used.contains(candidate.lowercased())
+            || used.contains(baseMarker((candidate as NSString).deletingPathExtension)) {
             candidate = fileExtension.isEmpty ? "\(baseName) (\(suffix))" : "\(baseName) (\(suffix)).\(fileExtension)"
             suffix += 1
         }
         used.insert(candidate.lowercased())
         usedNames[directoryKey] = used
         return candidate
+    }
+
+    private static func uniqueLivePhotoNames(
+        stillOriginalName: String,
+        motionOriginalName: String,
+        directoryKey: String,
+        usedNames: inout [String: Set<String>]
+    ) -> (still: String, motion: String) {
+        let stillNS = stillOriginalName as NSString
+        let motionNS = motionOriginalName as NSString
+        let baseName = stillNS.deletingPathExtension
+        let stillExtension = stillNS.pathExtension.isEmpty ? "img" : stillNS.pathExtension
+        let motionExtension = motionNS.pathExtension.isEmpty ? "mov" : motionNS.pathExtension
+        var suffix = 1
+        var used = usedNames[directoryKey, default: []]
+
+        while true {
+            let tail = suffix == 1 ? "" : " (\(suffix))"
+            let stillName = "\(baseName)\(tail).\(stillExtension)"
+            let motionName = "\(baseName)\(tail).\(motionExtension)"
+            let candidateBase = "\(baseName)\(tail)".lowercased()
+            let sharesBaseWithExistingFile = used.contains { existing in
+                guard existing != stillName.lowercased(),
+                      existing != motionName.lowercased(),
+                      !existing.hasPrefix("[base]") else {
+                    return existing == baseMarker(candidateBase)
+                }
+                return (existing as NSString).deletingPathExtension.lowercased() == candidateBase
+            }
+            if !used.contains(stillName.lowercased()),
+               !used.contains(motionName.lowercased()),
+               !used.contains(baseMarker(candidateBase)),
+               !sharesBaseWithExistingFile {
+                used.insert(stillName.lowercased())
+                used.insert(motionName.lowercased())
+                used.insert(baseMarker(candidateBase))
+                usedNames[directoryKey] = used
+                return (stillName, motionName)
+            }
+            suffix += 1
+        }
+    }
+
+    private static func baseMarker(_ baseName: String) -> String {
+        "[base]\(baseName.lowercased())"
     }
 }
 

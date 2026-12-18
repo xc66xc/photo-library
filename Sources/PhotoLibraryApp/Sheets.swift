@@ -78,7 +78,7 @@ struct FolderEditorSheet: View {
             }
             return "建立一个一级分类文件夹"
         case .rename:
-            return "照片和故事不会改变"
+            return "项目分类和故事不会改变"
         }
     }
 
@@ -122,7 +122,7 @@ struct MovePhotosSheet: View {
         VStack(spacing: 0) {
             SheetHeader(
                 title: "更换文件夹",
-                subtitle: "为已选择的 \(request.photoIDs.count) 张照片选择新的分类位置"
+                subtitle: "为已选择的 \(request.photoIDs.count) 个项目选择新的分类位置"
             ) {
                 dismiss()
             }
@@ -146,8 +146,8 @@ struct MovePhotosSheet: View {
                             .foregroundStyle(AppTheme.accent)
                         Text(
                             selectedFolderID == nil
-                                ? "每张照片只能属于一个文件夹。请选择一个目标文件夹。"
-                                : "每张照片只能属于一个文件夹。确认后会从原分类移出，并放入“\(model.folderPath(for: selectedFolderID) ?? "")”。"
+                                ? "每个项目只能属于一个文件夹。请选择一个目标文件夹。"
+                                : "每个项目只能属于一个文件夹。确认后会从原分类移出，并放入“\(model.folderPath(for: selectedFolderID) ?? "")”。"
                         )
                         .font(.system(size: 11))
                         .foregroundStyle(AppTheme.accentStrong)
@@ -260,8 +260,8 @@ struct ExportSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(
-                title: "导出照片",
-                subtitle: "选择导出范围，照片会写入一个 ZIP 压缩包"
+                title: "导出媒体",
+                subtitle: "选择导出范围，媒体原件会写入一个 ZIP 压缩包"
             ) {
                 dismiss()
             }
@@ -269,7 +269,7 @@ struct ExportSheet: View {
 
             VStack(alignment: .leading, spacing: 17) {
                 HStack(spacing: 4) {
-                    modeButton(.all, title: "全量导出", subtitle: "导出全部照片，包内全部平铺")
+                    modeButton(.all, title: "全量导出", subtitle: "导出全部媒体，包内全部平铺")
                     modeButton(.categories, title: "分类导出", subtitle: "导出全部分类，保留文件夹层级")
                 }
                 .padding(4)
@@ -282,7 +282,7 @@ struct ExportSheet: View {
 
                 if mode == .all {
                     notice(
-                        "全部 \(model.totalPhotoCount) 张照片都会进入压缩包，包括未分类照片。包内不保留分类目录，同名照片会自动改名。",
+                        "全部 \(model.totalPhotoCount) 项媒体都会进入压缩包，包括未分类项目。Live Photo 的照片与 MOV 会以同名配对文件保留。",
                         color: AppTheme.accentSoft,
                         foreground: AppTheme.accentStrong,
                         icon: "info.circle"
@@ -296,7 +296,7 @@ struct ExportSheet: View {
                     )
                 } else {
                     notice(
-                        "只导出已建立分类中的 \(model.classifiedCount) 张照片；未分类的 \(model.unclassifiedCount) 张不会进入压缩包。空文件夹会保留。",
+                        "只导出已建立分类中的 \(model.classifiedCount) 项媒体；未分类的 \(model.unclassifiedCount) 项不会进入压缩包。空文件夹会保留。",
                         color: AppTheme.accentSoft,
                         foreground: AppTheme.accentStrong,
                         icon: "info.circle"
@@ -373,8 +373,8 @@ struct ExportSheet: View {
                 Spacer()
                 Text(
                     mode == .all
-                        ? "\(model.totalPhotoCount) 张照片"
-                        : "\(model.snapshot.folders.count) 个文件夹 · \(model.classifiedCount) 张照片"
+                        ? "\(model.totalPhotoCount) 项媒体"
+                        : "\(model.snapshot.folders.count) 个文件夹 · \(model.classifiedCount) 项媒体"
                 )
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(AppTheme.accent)
@@ -382,8 +382,8 @@ struct ExportSheet: View {
 
             VStack(alignment: .leading, spacing: 7) {
                 if mode == .all {
-                    summaryRow(icon: "photo", text: "所有照片", count: "\(model.totalPhotoCount) 张")
-                    summaryRow(icon: "tray", text: "未分类照片同样包含", count: "\(model.unclassifiedCount) 张")
+                    summaryRow(icon: "photo.on.rectangle.angled", text: "所有媒体", count: "\(model.totalPhotoCount) 项")
+                    summaryRow(icon: "tray", text: "未分类项目同样包含", count: "\(model.unclassifiedCount) 项")
                 } else if model.snapshot.folders.isEmpty {
                     Text("尚未建立分类文件夹")
                         .font(.system(size: 11))
@@ -393,7 +393,7 @@ struct ExportSheet: View {
                         summaryRow(
                             icon: "folder",
                             text: folder.name,
-                            count: "\(model.photoCount(in: folder)) 张"
+                            count: "\(model.photoCount(in: folder)) 项"
                         )
                     }
                     if model.childFolders(of: nil).count > 6 {
@@ -462,7 +462,7 @@ struct DeleteFolderSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: "删除文件夹", subtitle: "照片本身不会被删除") {
+            SheetHeader(title: "删除文件夹", subtitle: "媒体本身不会被删除") {
                 dismiss()
             }
             Divider().overlay(AppTheme.borderSoft)
@@ -478,8 +478,8 @@ struct DeleteFolderSheet: View {
                         .foregroundStyle(AppTheme.accent)
                     Text(
                         request.photoCount > 0
-                            ? "里面的 \(request.photoCount) 张照片会保留，并全部回到“未分类”。"
-                            : "这个文件夹里没有照片。"
+                            ? "里面的 \(request.photoCount) 个项目会保留，并全部回到“未分类”。"
+                            : "这个文件夹里没有媒体项目。"
                     )
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.accentStrong)
@@ -527,14 +527,14 @@ struct DeletePhotosSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: "删除照片", subtitle: "此操作不能撤销") {
+            SheetHeader(title: "删除媒体", subtitle: "此操作不能撤销") {
                 dismiss()
             }
             Divider().overlay(AppTheme.borderSoft)
             VStack(alignment: .leading, spacing: 12) {
-                Text("将永久删除所选的 \(request.photoIDs.count) 张照片")
+                Text("将永久删除所选的 \(request.photoIDs.count) 个媒体项目")
                     .font(.system(size: 14, weight: .semibold))
-                Text("本地照片库中的原件、缩略图和照片故事都会一起删除。")
+                Text("本地媒体库中的原件、缩略图和故事都会一起删除；Live Photo 会同时删除配对 MOV。")
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.danger)
                     .padding(11)

@@ -1,5 +1,21 @@
 import Foundation
 import OSLog
+import UniformTypeIdentifiers
+
+private enum ImportGroup {
+    case photo(URL)
+    case video(URL)
+    case livePhoto(still: URL, motion: URL)
+
+    var displayName: String {
+        switch self {
+        case .photo(let url), .video(let url):
+            return url.lastPathComponent
+        case .livePhoto(let still, _):
+            return still.lastPathComponent
+        }
+    }
+}
 
 public actor PhotoLibraryService {
     public let paths: PhotoLibraryPaths
@@ -30,10 +46,11 @@ public actor PhotoLibraryService {
         from sourceURLs: [URL],
         onProgress: (@Sendable (ImportProgress) -> Void)? = nil
     ) async -> ImportResult {
+        let groups = makeImportGroups(from: sourceURLs)
         var imported: [Photo] = []
         var failures: [ImportFailure] = []
 
-        for (index, sourceURL) in sourceURLs.enumerated() {
+        for (index, group) in groups.enumerated() {
             if Task.isCancelled {
                 logger.info("import cancelled after imported=\(imported.count)")
                 break
@@ -41,20 +58,28 @@ public actor PhotoLibraryService {
             onProgress?(
                 ImportProgress(
                     completed: index,
-                    total: sourceURLs.count,
-                    currentFileName: sourceURL.lastPathComponent
+                    total: groups.count,
+                    currentFileName: group.displayName
                 )
             )
             do {
-                let photo = try importSinglePhoto(from: sourceURL)
+                let photo: Photo
+                switch group {
+                case .photo(let url):
+                    photo = try importSinglePhoto(from: url)
+                case .video(let url):
+                    photo = try await importSingleVideo(from: url)
+                case .livePhoto(let still, let motion):
+                    photo = try await importLivePhoto(stillURL: still, motionURL: motion)
+                }
                 imported.append(photo)
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? "导入失败。"
                 failures.append(
-                    ImportFailure(fileName: sourceURL.lastPathComponent, message: message)
+                    ImportFailure(fileName: group.displayName, message: message)
                 )
                 logger.error(
-                    "[error] import failed file=\(sourceURL.lastPathComponent, privacy: .public) reason=\(message, privacy: .public)"
+                    "[error] import failed file=\(group.displayName, privacy: .public) reason=\(message, privacy: .public)"
                 )
             }
         }
@@ -62,7 +87,7 @@ public actor PhotoLibraryService {
         onProgress?(
             ImportProgress(
                 completed: imported.count + failures.count,
-                total: sourceURLs.count,
+                total: groups.count,
                 currentFileName: ""
             )
         )
@@ -204,6 +229,52 @@ public actor PhotoLibraryService {
         }
     }
 
+    private func makeImportGroups(from urls: [URL]) -> [ImportGroup] {
+        var groups: [ImportGroup] = []
+        var consumed = Set<Int>()
+
+        for index in urls.indices where !consumed.contains(index) {
+            let stillURL = urls[index]
+            guard isStillImage(stillURL) else { continue }
+            if let motionIndex = urls.indices.first(where: { candidateIndex in
+                !consumed.contains(candidateIndex)
+                    && candidateIndex != index
+                    && urls[candidateIndex].pathExtension.lowercased() == "mov"
+                    && isLivePhotoPair(stillURL, urls[candidateIndex])
+            }) {
+                groups.append(.livePhoto(still: stillURL, motion: urls[motionIndex]))
+                consumed.insert(index)
+                consumed.insert(motionIndex)
+            } else {
+                groups.append(.photo(stillURL))
+                consumed.insert(index)
+            }
+        }
+
+        for index in urls.indices where !consumed.contains(index) {
+            let url = urls[index]
+            groups.append(isMovie(url) ? .video(url) : .photo(url))
+        }
+        return groups
+    }
+
+    private func isStillImage(_ url: URL) -> Bool {
+        guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+        return type.conforms(to: .image)
+    }
+
+    private func isMovie(_ url: URL) -> Bool {
+        guard let type = UTType(filenameExtension: url.pathExtension) else { return false }
+        return type.conforms(to: .movie)
+    }
+
+    private func isLivePhotoPair(_ stillURL: URL, _ motionURL: URL) -> Bool {
+        stillURL.standardizedFileURL.deletingLastPathComponent()
+            == motionURL.standardizedFileURL.deletingLastPathComponent()
+            && stillURL.deletingPathExtension().lastPathComponent.lowercased()
+                == motionURL.deletingPathExtension().lastPathComponent.lowercased()
+    }
+
     private func importSinglePhoto(from sourceURL: URL) throws -> Photo {
         let photoID = UUID()
         let originalName = sourceURL.lastPathComponent
@@ -255,6 +326,132 @@ public actor PhotoLibraryService {
             try? fileManager.removeItem(at: originalDestination)
             try? fileManager.removeItem(at: thumbnailDestination)
             throw PhotoLibraryError.storageFailure("无法复制照片“\(originalName)”到本地照片库。")
+        }
+    }
+
+    private func importSingleVideo(from sourceURL: URL) async throws -> Photo {
+        let photoID = UUID()
+        let originalName = sourceURL.lastPathComponent
+        let storageName = "\(photoID.uuidString).\(ImageProcessor.fileExtension(for: sourceURL))"
+        let thumbnailName = "\(photoID.uuidString).jpg"
+        let originalDestination = paths.originalsURL.appendingPathComponent(storageName)
+        let thumbnailDestination = paths.thumbnailsURL.appendingPathComponent(thumbnailName)
+
+        let metadata: ImportedVideoMetadata
+        do {
+            metadata = try await VideoProcessor.process(
+                sourceURL: sourceURL,
+                originalName: originalName,
+                thumbnailURL: thumbnailDestination
+            )
+        } catch {
+            try? fileManager.removeItem(at: thumbnailDestination)
+            throw error
+        }
+
+        do {
+            try fileManager.copyItem(at: sourceURL, to: originalDestination)
+            let values = try sourceURL.resourceValues(forKeys: [.fileSizeKey])
+            let photo = Photo(
+                id: photoID,
+                originalName: originalName,
+                storageName: storageName,
+                thumbnailName: thumbnailName,
+                importedAt: Date(),
+                capturedAt: metadata.capturedAt,
+                width: metadata.width,
+                height: metadata.height,
+                fileSize: Int64(values.fileSize ?? 0),
+                mediaKind: .video,
+                duration: metadata.duration
+            )
+            do {
+                try database.insertPhoto(photo)
+            } catch {
+                try? fileManager.removeItem(at: originalDestination)
+                try? fileManager.removeItem(at: thumbnailDestination)
+                throw wrapDatabaseError(error)
+            }
+            return photo
+        } catch let error as PhotoLibraryError {
+            try? fileManager.removeItem(at: originalDestination)
+            try? fileManager.removeItem(at: thumbnailDestination)
+            throw error
+        } catch {
+            try? fileManager.removeItem(at: originalDestination)
+            try? fileManager.removeItem(at: thumbnailDestination)
+            throw PhotoLibraryError.storageFailure("无法复制视频“\(originalName)”到本地照片库。")
+        }
+    }
+
+    private func importLivePhoto(stillURL: URL, motionURL: URL) async throws -> Photo {
+        let photoID = UUID()
+        let originalName = stillURL.lastPathComponent
+        let storageName = "\(photoID.uuidString).\(ImageProcessor.fileExtension(for: stillURL))"
+        let motionStorageName = "\(photoID.uuidString)-motion.mov"
+        let thumbnailName = "\(photoID.uuidString).jpg"
+        let originalDestination = paths.originalsURL.appendingPathComponent(storageName)
+        let motionDestination = paths.originalsURL.appendingPathComponent(motionStorageName)
+        let thumbnailDestination = paths.thumbnailsURL.appendingPathComponent(thumbnailName)
+
+        let imageMetadata: ImportedImageMetadata
+        let motionMetadata: ImportedVideoMetadata
+        do {
+            imageMetadata = try ImageProcessor.process(
+                sourceURL: stillURL,
+                originalName: originalName,
+                storageName: storageName,
+                thumbnailURL: thumbnailDestination
+            )
+            motionMetadata = try await VideoProcessor.process(
+                sourceURL: motionURL,
+                originalName: motionURL.lastPathComponent,
+                thumbnailURL: nil
+            )
+        } catch {
+            try? fileManager.removeItem(at: thumbnailDestination)
+            throw error
+        }
+
+        do {
+            try fileManager.copyItem(at: stillURL, to: originalDestination)
+            try fileManager.copyItem(at: motionURL, to: motionDestination)
+            let stillSize = try stillURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            let motionSize = try motionURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            let photo = Photo(
+                id: photoID,
+                originalName: originalName,
+                storageName: storageName,
+                thumbnailName: thumbnailName,
+                importedAt: Date(),
+                capturedAt: imageMetadata.capturedAt ?? motionMetadata.capturedAt,
+                width: imageMetadata.width,
+                height: imageMetadata.height,
+                fileSize: Int64(stillSize + motionSize),
+                mediaKind: .livePhoto,
+                motionStorageName: motionStorageName,
+                motionOriginalName: motionURL.lastPathComponent,
+                duration: motionMetadata.duration
+            )
+            do {
+                try database.insertPhoto(photo)
+            } catch {
+                try? fileManager.removeItem(at: originalDestination)
+                try? fileManager.removeItem(at: motionDestination)
+                try? fileManager.removeItem(at: thumbnailDestination)
+                throw wrapDatabaseError(error)
+            }
+            return photo
+        } catch let error as PhotoLibraryError {
+            try? fileManager.removeItem(at: originalDestination)
+            try? fileManager.removeItem(at: motionDestination)
+            try? fileManager.removeItem(at: thumbnailDestination)
+            throw error
+        } catch {
+            try? fileManager.removeItem(at: originalDestination)
+            try? fileManager.removeItem(at: motionDestination)
+            try? fileManager.removeItem(at: thumbnailDestination)
+            throw PhotoLibraryError.storageFailure("无法复制实况照片“\(originalName)”到本地照片库。")
         }
     }
 

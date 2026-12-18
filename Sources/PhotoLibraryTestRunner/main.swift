@@ -1,6 +1,8 @@
+import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
+import SQLite3
 import UniformTypeIdentifiers
 import PhotoLibraryCore
 
@@ -82,6 +84,83 @@ private func makeJPEG(
     CGImageDestinationAddImage(destination, image, nil)
     guard CGImageDestinationFinalize(destination) else {
         throw TestFailure("无法写入 JPEG")
+    }
+    return url
+}
+
+private func makeMOV(
+    named name: String,
+    in directory: URL,
+    frameCount: Int = 12
+) throws -> URL {
+    let url = directory.appendingPathComponent(name)
+    if FileManager.default.fileExists(atPath: url.path) {
+        try FileManager.default.removeItem(at: url)
+    }
+    let width = 64
+    let height = 48
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let input = AVAssetWriterInput(
+        mediaType: .video,
+        outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height
+        ]
+    )
+    input.expectsMediaDataInRealTime = false
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+        assetWriterInput: input,
+        sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32ARGB,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height
+        ]
+    )
+    guard writer.canAdd(input) else {
+        throw TestFailure("无法添加测试视频轨")
+    }
+    writer.add(input)
+    guard writer.startWriting() else {
+        throw TestFailure("无法启动测试视频写入：\(String(describing: writer.error))")
+    }
+    writer.startSession(atSourceTime: .zero)
+
+    for frame in 0..<frameCount {
+        while !input.isReadyForMoreMediaData {
+            Thread.sleep(forTimeInterval: 0.005)
+        }
+        var pixelBuffer: CVPixelBuffer?
+        let result = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32ARGB,
+            nil,
+            &pixelBuffer
+        )
+        guard result == kCVReturnSuccess, let pixelBuffer else {
+            throw TestFailure("无法创建测试视频帧")
+        }
+        CVPixelBufferLockBaseAddress(pixelBuffer, [])
+        if let base = CVPixelBufferGetBaseAddress(pixelBuffer) {
+            let bytes = CVPixelBufferGetBytesPerRow(pixelBuffer) * height
+            memset(base, Int32(40 + frame * 10), bytes)
+        }
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+        let time = CMTime(value: Int64(frame), timescale: 24)
+        guard adaptor.append(pixelBuffer, withPresentationTime: time) else {
+            throw TestFailure("无法追加测试视频帧：\(String(describing: writer.error))")
+        }
+    }
+    input.markAsFinished()
+    let semaphore = DispatchSemaphore(value: 0)
+    writer.finishWriting {
+        semaphore.signal()
+    }
+    semaphore.wait()
+    guard writer.status == .completed else {
+        throw TestFailure("测试视频写入失败：\(String(describing: writer.error))")
     }
     return url
 }
@@ -322,6 +401,131 @@ private func testBackslashFolderNameIsRejected() async throws {
     try expect(didReject, "含反斜杠的文件夹名应被拒绝，避免 ZIP 路径穿越")
 }
 
+private func testVideoAndLivePhotoImportExportAndDelete() async throws {
+    let harness = try await makeHarness()
+    defer { try? FileManager.default.removeItem(at: harness.root) }
+    let still = try makeJPEG(named: "IMG_1001.jpg", color: (0.7, 0.4, 0.2), in: harness.sources)
+    let motion = try makeMOV(named: "IMG_1001.mov", in: harness.sources)
+    let clip = try makeMOV(named: "clip.mov", in: harness.sources)
+
+    let result = await harness.service.importPhotos(from: [still, motion, clip])
+    try expect(result.failures.isEmpty, "视频与 Live Photo 不应导入失败：\(result.failures)")
+    try expect(result.imported.count == 2, "同名照片与 MOV 应合并为一个 Live Photo 项目")
+
+    let livePhoto = try result.imported.first(where: { $0.mediaKind == .livePhoto }).unwrap(
+        "应导入 Live Photo"
+    )
+    let video = try result.imported.first(where: { $0.mediaKind == .video }).unwrap(
+        "应导入普通 MOV 视频"
+    )
+    try expect(livePhoto.motionStorageName != nil, "Live Photo 应保存配对视频路径")
+    try expect(livePhoto.motionOriginalName == "IMG_1001.mov", "Live Photo 应保存配对视频原名")
+    try expect((livePhoto.duration ?? 0) > 0, "Live Photo 应保存视频时长")
+    try expect((video.duration ?? 0) > 0, "普通视频应保存时长")
+    try expect(
+        FileManager.default.fileExists(
+            atPath: harness.paths.originalsURL
+                .appendingPathComponent(livePhoto.motionStorageName!).path
+        ),
+        "Live Photo 的配对 MOV 应复制进照片库"
+    )
+
+    let folder = try await harness.service.createFolder(name: "实况", parentID: nil)
+    try await harness.service.movePhotos(ids: [livePhoto.id], to: folder.id)
+
+    let allZip = harness.exports.appendingPathComponent("media-all.zip")
+    let allResult = try await harness.service.export(mode: .all, to: allZip)
+    try expect(allResult.photoCount == 2, "Live Photo 应计为一个导出的媒体项目")
+    let allEntries = try unzipEntries(allZip)
+    try expect(allEntries.contains("IMG_1001.jpg"), "全量导出应包含 Live Photo 照片")
+    try expect(allEntries.contains("IMG_1001.mov"), "全量导出应包含 Live Photo 配对 MOV")
+    try expect(allEntries.contains("clip.mov"), "全量导出应包含普通视频")
+
+    let categoryZip = harness.exports.appendingPathComponent("media-categories.zip")
+    let categoryResult = try await harness.service.export(mode: .categories, to: categoryZip)
+    try expect(categoryResult.photoCount == 1, "分类导出应只包含已分类的 Live Photo")
+    let categoryEntries = try unzipEntries(categoryZip)
+    try expect(categoryEntries.contains("实况/IMG_1001.jpg"), "分类导出应保留 Live Photo 照片")
+    try expect(categoryEntries.contains("实况/IMG_1001.mov"), "分类导出应保留 Live Photo MOV")
+    try expect(!categoryEntries.contains("clip.mov"), "分类导出不应包含未分类视频")
+
+    let stillPath = harness.paths.originalsURL.appendingPathComponent(livePhoto.storageName)
+    let motionPath = harness.paths.originalsURL.appendingPathComponent(livePhoto.motionStorageName!)
+    try await harness.service.deletePhotos(ids: [livePhoto.id])
+    try expect(!FileManager.default.fileExists(atPath: stillPath.path), "删除 Live Photo 应删除照片")
+    try expect(!FileManager.default.fileExists(atPath: motionPath.path), "删除 Live Photo 应删除 MOV")
+}
+
+private func testVersionOneDatabaseMigratesToMediaSchema() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("PhotoLibraryMigrationTests-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let paths = PhotoLibraryPaths(rootURL: root)
+    try paths.prepare()
+
+    var database: OpaquePointer?
+    guard sqlite3_open(paths.databaseURL.path, &database) == SQLITE_OK, let database else {
+        throw TestFailure("无法创建旧版测试数据库")
+    }
+    let schema = """
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE folders (
+        id TEXT PRIMARY KEY NOT NULL,
+        parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    CREATE TABLE photos (
+        id TEXT PRIMARY KEY NOT NULL,
+        folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+        original_name TEXT NOT NULL,
+        storage_name TEXT NOT NULL,
+        thumbnail_name TEXT NOT NULL,
+        story TEXT NOT NULL DEFAULT '',
+        imported_at REAL NOT NULL,
+        captured_at REAL,
+        width INTEGER NOT NULL DEFAULT 0,
+        height INTEGER NOT NULL DEFAULT 0,
+        file_size INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO photos (
+        id, original_name, storage_name, thumbnail_name, story,
+        imported_at, width, height, file_size
+    ) VALUES (
+        '11111111-1111-1111-1111-111111111111', 'legacy.jpg', 'legacy.jpg',
+        '11111111-1111-1111-1111-111111111111.jpg', '旧照片',
+        1000, 100, 80, 2048
+    );
+    PRAGMA user_version = 1;
+    """
+    var errorMessage: UnsafeMutablePointer<CChar>?
+    let executionResult = sqlite3_exec(database, schema, nil, nil, &errorMessage)
+    if executionResult != SQLITE_OK {
+        let message = errorMessage.map { String(cString: $0) } ?? "未知错误"
+        sqlite3_free(errorMessage)
+        sqlite3_close(database)
+        throw TestFailure("旧版数据库初始化失败：\(message)")
+    }
+    sqlite3_close(database)
+
+    let service = try PhotoLibraryService(rootURL: root)
+    let snapshot = try await service.bootstrap()
+    try expect(snapshot.photos.count == 1, "迁移后旧照片记录应保留")
+    try expect(snapshot.photos[0].mediaKind == .photo, "旧照片应默认迁移为普通照片")
+    try expect(snapshot.photos[0].story == "旧照片", "旧照片故事应保留")
+    try expect(snapshot.photos[0].motionStorageName == nil, "旧照片不应有配对视频")
+}
+
+private extension Optional {
+    func unwrap(_ message: String) throws -> Wrapped {
+        guard let self else {
+            throw TestFailure(message)
+        }
+        return self
+    }
+}
+
 @main
 private struct PhotoLibraryTestRunner {
     static func main() async {
@@ -332,7 +536,9 @@ private struct PhotoLibraryTestRunner {
             ("无分类导出失败与删除照片清理", testCategoryExportWithoutFoldersFailsAndDeletePhotoRemovesFiles),
             ("同级文件夹重名校验", testDuplicateSiblingFolderNameIsRejected),
             ("数据库缺失时不删除原图", testMissingDatabaseNeverDeletesExistingOriginals),
-            ("ZIP 反斜杠路径校验", testBackslashFolderNameIsRejected)
+            ("ZIP 反斜杠路径校验", testBackslashFolderNameIsRejected),
+            ("视频与 Live Photo 导入导出删除", testVideoAndLivePhotoImportExportAndDelete),
+            ("v1 数据库迁移到媒体模型", testVersionOneDatabaseMigratesToMediaSchema)
         ]
 
         var failures = 0
