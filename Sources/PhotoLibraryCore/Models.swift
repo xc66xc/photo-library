@@ -1,5 +1,11 @@
 import Foundation
 
+public enum MediaKind: String, Codable, Sendable {
+    case photo
+    case video
+    case livePhoto
+}
+
 public struct PhotoFolder: Identifiable, Hashable, Sendable {
     public let id: UUID
     public var parentID: UUID?
@@ -34,6 +40,10 @@ public struct Photo: Identifiable, Hashable, Sendable {
     public let width: Int
     public let height: Int
     public let fileSize: Int64
+    public let mediaKind: MediaKind
+    public let motionStorageName: String?
+    public let motionOriginalName: String?
+    public let duration: Double?
 
     public init(
         id: UUID = UUID(),
@@ -46,7 +56,11 @@ public struct Photo: Identifiable, Hashable, Sendable {
         capturedAt: Date? = nil,
         width: Int,
         height: Int,
-        fileSize: Int64
+        fileSize: Int64,
+        mediaKind: MediaKind = .photo,
+        motionStorageName: String? = nil,
+        motionOriginalName: String? = nil,
+        duration: Double? = nil
     ) {
         self.id = id
         self.folderID = folderID
@@ -59,6 +73,10 @@ public struct Photo: Identifiable, Hashable, Sendable {
         self.width = width
         self.height = height
         self.fileSize = fileSize
+        self.mediaKind = mediaKind
+        self.motionStorageName = motionStorageName
+        self.motionOriginalName = motionOriginalName
+        self.duration = duration
     }
 }
 
@@ -181,6 +199,7 @@ public enum PhotoLibraryError: LocalizedError, Sendable {
     case duplicateFolderName
     case folderNotFound
     case unreadableImage(String)
+    case unreadableVideo(String)
     case thumbnailCreationFailed(String)
     case storageFailure(String)
     case databaseFailure(String)
@@ -198,6 +217,8 @@ public enum PhotoLibraryError: LocalizedError, Sendable {
             return "所选文件夹已不存在。"
         case .unreadableImage(let name):
             return "无法读取照片“\(name)”。文件可能已损坏或格式不受支持。"
+        case .unreadableVideo(let name):
+            return "无法读取视频“\(name)”。文件可能已损坏或格式不受支持。"
         case .thumbnailCreationFailed(let name):
             return "无法为“\(name)”生成缩略图。"
         case .storageFailure(let message), .databaseFailure(let message), .exportFailed(let message):

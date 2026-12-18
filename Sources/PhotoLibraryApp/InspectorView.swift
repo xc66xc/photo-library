@@ -1,4 +1,5 @@
 import AppKit
+import AVKit
 import PhotoLibraryCore
 import SwiftUI
 
@@ -32,7 +33,8 @@ private struct SinglePhotoInspector: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    PhotoPreviewView(photo: photo)
+                    MediaPreviewView(photo: photo)
+                        .id(photo.id)
                         .aspectRatio(3 / 2, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                         .shadow(color: Color.black.opacity(0.13), radius: 12, y: 5)
@@ -42,7 +44,7 @@ private struct SinglePhotoInspector: View {
                             .font(.system(size: 14, weight: .bold))
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text("\(photo.width) × \(photo.height) · \(model.formattedSize(photo.fileSize)) · \(model.formattedDate(photo.capturedAt ?? photo.importedAt))")
+                        Text(metadataText)
                             .font(.system(size: 10))
                             .foregroundStyle(AppTheme.textFaint)
                             .lineLimit(1)
@@ -93,7 +95,7 @@ private struct SinglePhotoInspector: View {
                     .padding(.top, 16)
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("照片故事")
+                        Text("媒体故事")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(AppTheme.textSoft)
                         TextEditor(
@@ -147,9 +149,22 @@ private struct SinglePhotoInspector: View {
         }
     }
 
+    private var metadataText: String {
+        let kindText: String
+        switch photo.mediaKind {
+        case .photo:
+            kindText = "照片"
+        case .video:
+            kindText = "视频 · \(model.formattedDuration(photo.duration))"
+        case .livePhoto:
+            kindText = "实况照片 · \(model.formattedDuration(photo.duration))"
+        }
+        return "\(kindText) · \(photo.width) × \(photo.height) · \(model.formattedSize(photo.fileSize)) · \(model.formattedDate(photo.capturedAt ?? photo.importedAt))"
+    }
+
     private var inspectorHeader: some View {
         HStack {
-            Text("照片详情")
+            Text("媒体详情")
                 .font(.system(size: 13, weight: .bold))
             Spacer()
             Button {
@@ -189,7 +204,7 @@ private struct SinglePhotoInspector: View {
                     .foregroundStyle(AppTheme.danger)
             }
             .buttonStyle(PanelButtonStyle())
-            .help("删除照片")
+            .help("删除媒体")
         }
         .padding(.horizontal, 18)
         .frame(height: 68)
@@ -213,7 +228,33 @@ private struct SinglePhotoInspector: View {
     }
 }
 
-private struct PhotoPreviewView: View {
+private struct MediaPreviewView: View {
+    let photo: Photo
+    @EnvironmentObject private var model: PhotoLibraryViewModel
+
+    var body: some View {
+        switch photo.mediaKind {
+        case .photo, .livePhoto:
+            stillPreview
+        case .video:
+            VideoPlayerView(url: model.originalURL(for: photo))
+        }
+    }
+
+    @ViewBuilder
+    private var stillPreview: some View {
+        if photo.mediaKind == .livePhoto {
+            LivePhotoPreviewView(
+                photo: photo,
+                motionURL: model.motionURL(for: photo)
+            )
+        } else {
+            StaticImagePreview(photo: photo)
+        }
+    }
+}
+
+private struct StaticImagePreview: View {
     let photo: Photo
     @EnvironmentObject private var model: PhotoLibraryViewModel
     @State private var image: NSImage?
@@ -232,6 +273,107 @@ private struct PhotoPreviewView: View {
         }
         .task(id: photo.id) {
             image = await model.originalPreview(for: photo)
+        }
+    }
+}
+
+private struct VideoPlayerView: View {
+    let url: URL
+    @State private var player = AVPlayer()
+
+    var body: some View {
+        PlayerView(player: player)
+            .background(Color.black)
+            .onAppear {
+                player.replaceCurrentItem(with: AVPlayerItem(url: url))
+            }
+            .onDisappear {
+                player.pause()
+            }
+    }
+}
+
+private struct LivePhotoPreviewView: View {
+    let photo: Photo
+    let motionURL: URL?
+    @EnvironmentObject private var model: PhotoLibraryViewModel
+    @State private var image: NSImage?
+    @State private var player = AVPlayer()
+    @State private var isPlayingMotion = false
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(AppTheme.sidebar)
+            if isPlayingMotion {
+                PlayerView(player: player)
+                    .background(Color.black)
+            } else if let image {
+                Image(nsImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            if !isPlayingMotion {
+                Button {
+                    playMotion()
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "livephoto")
+                        Text("播放实况")
+                    }
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(Color.black.opacity(0.68))
+                    )
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .stroke(Color.white.opacity(0.28), lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(motionURL == nil)
+                .help(motionURL == nil ? "配对视频不可用" : "播放 Live Photo")
+            }
+        }
+        .task(id: photo.id) {
+            isPlayingMotion = false
+            player.pause()
+            image = await model.originalPreview(for: photo)
+        }
+        .onDisappear {
+            player.pause()
+        }
+    }
+
+    private func playMotion() {
+        guard let motionURL else { return }
+        player.replaceCurrentItem(with: AVPlayerItem(url: motionURL))
+        isPlayingMotion = true
+        player.play()
+    }
+}
+
+private struct PlayerView: NSViewRepresentable {
+    let player: AVPlayer
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.controlsStyle = .inline
+        view.showsFullScreenToggleButton = false
+        return view
+    }
+
+    func updateNSView(_ nsView: AVPlayerView, context: Context) {
+        if nsView.player !== player {
+            nsView.player = player
         }
     }
 }
@@ -272,9 +414,9 @@ private struct BatchInspector: View {
                         .font(.system(size: 28, weight: .medium))
                         .foregroundStyle(AppTheme.accent)
                 }
-                Text("已选择 \(ids.count) 张照片")
+                Text("已选择 \(ids.count) 个媒体项目")
                     .font(.system(size: 18, weight: .bold))
-                Text("可以一次为这些照片更换文件夹，或让它们全部回到“未分类”。")
+                Text("可以一次为这些项目更换文件夹，或让它们全部回到“未分类”。")
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSoft)
                     .multilineTextAlignment(.center)
@@ -293,7 +435,7 @@ private struct BatchInspector: View {
                     .buttonStyle(PanelButtonStyle())
                     .frame(maxWidth: .infinity)
 
-                    Button("删除所选照片") {
+                    Button("删除所选媒体") {
                         model.presentDeletePhotos(ids: ids)
                     }
                     .buttonStyle(PanelButtonStyle())

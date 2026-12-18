@@ -27,7 +27,7 @@ struct RootView: View {
                 BusyOverlay(title: "正在打开照片库…", detail: nil, progress: nil)
             } else if model.isImporting {
                 BusyOverlay(
-                    title: "正在导入照片",
+                    title: "正在导入媒体",
                     detail: model.importProgress.map {
                         "\($0.completed) / \($0.total) · \($0.currentFileName)"
                     },

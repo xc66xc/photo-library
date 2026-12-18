@@ -83,10 +83,22 @@ final class SQLiteDatabase {
                 captured_at REAL,
                 width INTEGER NOT NULL DEFAULT 0,
                 height INTEGER NOT NULL DEFAULT 0,
-                file_size INTEGER NOT NULL DEFAULT 0
+                file_size INTEGER NOT NULL DEFAULT 0,
+                media_kind TEXT NOT NULL DEFAULT 'photo',
+                motion_storage_name TEXT,
+                motion_original_name TEXT,
+                duration REAL
             );
             """
         )
+        try ensureColumn(
+            table: "photos",
+            column: "media_kind",
+            definition: "TEXT NOT NULL DEFAULT 'photo'"
+        )
+        try ensureColumn(table: "photos", column: "motion_storage_name", definition: "TEXT")
+        try ensureColumn(table: "photos", column: "motion_original_name", definition: "TEXT")
+        try ensureColumn(table: "photos", column: "duration", definition: "REAL")
         try execute(
             """
             CREATE INDEX IF NOT EXISTS idx_photos_folder_imported
@@ -99,7 +111,7 @@ final class SQLiteDatabase {
             ON photos(imported_at DESC, id DESC);
             """
         )
-        try execute("PRAGMA user_version = 1;")
+        try execute("PRAGMA user_version = 2;")
     }
 
     func execute(_ sql: String) throws {
@@ -132,6 +144,19 @@ final class SQLiteDatabase {
             throw SQLiteDatabaseError.prepareFailed("数据库未打开")
         }
         return try SQLiteStatement(database: handle, sql: sql)
+    }
+
+    private func ensureColumn(table: String, column: String, definition: String) throws {
+        let statement = try prepare("PRAGMA table_info(\(table));")
+        var exists = false
+        while try statement.step() {
+            if statement.text(1) == column {
+                exists = true
+                break
+            }
+        }
+        guard !exists else { return }
+        try execute("ALTER TABLE \(table) ADD COLUMN \(column) \(definition);")
     }
 
     func currentErrorMessage() -> String {
@@ -176,7 +201,8 @@ final class SQLiteDatabase {
         let statement = try prepare(
             """
             SELECT id, folder_id, original_name, storage_name, thumbnail_name,
-                   story, imported_at, captured_at, width, height, file_size
+                   story, imported_at, captured_at, width, height, file_size,
+                   media_kind, motion_storage_name, motion_original_name, duration
             FROM photos
             ORDER BY imported_at DESC, id DESC;
             """
@@ -202,7 +228,11 @@ final class SQLiteDatabase {
                     capturedAt: statement.optionalDouble(7).map(Date.init(timeIntervalSince1970:)),
                     width: statement.integer(8),
                     height: statement.integer(9),
-                    fileSize: statement.integer64(10)
+                    fileSize: statement.integer64(10),
+                    mediaKind: MediaKind(rawValue: statement.optionalText(11) ?? "") ?? .photo,
+                    motionStorageName: statement.optionalText(12),
+                    motionOriginalName: statement.optionalText(13),
+                    duration: statement.optionalDouble(14)
                 )
             )
         }
@@ -214,8 +244,9 @@ final class SQLiteDatabase {
             """
             INSERT INTO photos (
                 id, folder_id, original_name, storage_name, thumbnail_name,
-                story, imported_at, captured_at, width, height, file_size
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                story, imported_at, captured_at, width, height, file_size,
+                media_kind, motion_storage_name, motion_original_name, duration
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         )
         try statement.bind(0, photo.id.uuidString)
@@ -229,6 +260,10 @@ final class SQLiteDatabase {
         try statement.bind(8, photo.width)
         try statement.bind(9, photo.height)
         try statement.bind(10, photo.fileSize)
+        try statement.bind(11, photo.mediaKind.rawValue)
+        try statement.bindOptional(12, photo.motionStorageName)
+        try statement.bindOptional(13, photo.motionOriginalName)
+        try statement.bindOptional(14, photo.duration)
         try statement.stepToCompletion()
     }
 
@@ -317,7 +352,9 @@ final class SQLiteDatabase {
     func deletePhotos(ids: [UUID]) throws -> [String] {
         try transaction {
             var names: [String] = []
-            let select = try prepare("SELECT storage_name, thumbnail_name FROM photos WHERE id = ?;")
+            let select = try prepare(
+                "SELECT storage_name, thumbnail_name, motion_storage_name FROM photos WHERE id = ?;"
+            )
             var foundIDs = Set<UUID>()
             for id in ids {
                 try select.reset()
@@ -329,6 +366,9 @@ final class SQLiteDatabase {
                     }
                     if let thumbnail = select.optionalText(1) {
                         names.append(thumbnail)
+                    }
+                    if let motion = select.optionalText(2) {
+                        names.append(motion)
                     }
                 }
             }

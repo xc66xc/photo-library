@@ -20,7 +20,7 @@ struct PhotoLibraryApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("导入照片…") {
+                Button("导入媒体…") {
                     model.chooseAndImport()
                 }
                 .keyboardShortcut("o", modifiers: .command)

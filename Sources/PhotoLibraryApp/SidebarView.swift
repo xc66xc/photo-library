@@ -14,7 +14,7 @@ struct SidebarView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 15, weight: .medium))
-                    Text("所有照片")
+                    Text("所有媒体")
                     Spacer()
                     Text("\(model.totalPhotoCount)")
                         .font(.system(size: 11, weight: .medium))
@@ -102,7 +102,7 @@ struct SidebarView: View {
                     Text("本地照片库")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(AppTheme.text)
-                    Text("\(model.totalPhotoCount) 张 · \(model.formattedSize(model.totalOriginalBytes))")
+                    Text("\(model.totalPhotoCount) 项 · \(model.formattedSize(model.totalOriginalBytes))")
                         .font(.system(size: 10))
                         .foregroundStyle(AppTheme.textFaint)
                         .lineLimit(1)

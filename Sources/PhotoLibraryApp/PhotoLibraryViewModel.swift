@@ -169,7 +169,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         return snapshot.folders.first { $0.id == activeFolderID }
     }
 
-    var currentTitle: String { activeFolder?.name ?? "所有照片" }
+    var currentTitle: String { activeFolder?.name ?? "所有媒体" }
 
     var currentTitleDetail: String? {
         guard let activeFolderID else { return nil }
@@ -360,7 +360,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             deleteFolderRequest = nil
             alert = AppAlert(
                 title: "文件夹已删除",
-                message: "已删除 \(result.removedFolderCount) 个文件夹，\(result.unclassifiedPhotoCount) 张照片已回到“未分类”。"
+                message: "已删除 \(result.removedFolderCount) 个文件夹，\(result.unclassifiedPhotoCount) 项媒体已回到“未分类”。"
             )
         } catch {
             showError(error, title: "无法删除文件夹")
@@ -372,7 +372,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         guard !snapshot.folders.isEmpty else {
             alert = AppAlert(
                 title: "还没有分类文件夹",
-                message: "请先在左侧点击“+”建立分类文件夹，然后再为照片选择分类。"
+                message: "请先在左侧点击“+”建立分类文件夹，然后再为媒体选择分类。"
             )
             return
         }
@@ -426,15 +426,15 @@ final class PhotoLibraryViewModel: ObservableObject {
             deletePhotosRequest = nil
             syncStoryDraftFromSelection()
         } catch {
-            showError(error, title: "无法删除照片")
+            showError(error, title: "无法删除媒体")
         }
     }
 
     func chooseAndImport() {
         let panel = NSOpenPanel()
-        panel.title = "选择要导入的照片"
+        panel.title = "选择要导入的照片或视频"
         panel.prompt = "导入"
-        panel.allowedContentTypes = [.image]
+        panel.allowedContentTypes = [.image, .movie]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         panel.canChooseFiles = true
@@ -462,7 +462,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         panel.canCreateDirectories = true
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
-        let prefix = mode == .all ? "照片全量导出" : "照片分类导出"
+        let prefix = mode == .all ? "媒体全量导出" : "媒体分类导出"
         panel.nameFieldStringValue = "\(prefix)-\(formatter.string(from: Date())).zip"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         exportSheetRequest = nil
@@ -505,6 +505,15 @@ final class PhotoLibraryViewModel: ObservableObject {
         return image
     }
 
+    func originalURL(for photo: Photo) -> URL {
+        paths.originalsURL.appendingPathComponent(photo.storageName)
+    }
+
+    func motionURL(for photo: Photo) -> URL? {
+        guard let name = photo.motionStorageName else { return nil }
+        return paths.originalsURL.appendingPathComponent(name)
+    }
+
     func formattedSize(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
@@ -513,6 +522,12 @@ final class PhotoLibraryViewModel: ObservableObject {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return formatter.string(from: date)
+    }
+
+    func formattedDuration(_ seconds: Double?) -> String {
+        guard let seconds, seconds.isFinite, seconds >= 0 else { return "0:00" }
+        let totalSeconds = Int(seconds.rounded())
+        return String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
     }
 
     private func importPhotos(from urls: [URL]) async {
@@ -542,7 +557,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         if wasCancelled {
             alert = AppAlert(
                 title: "已取消导入",
-                message: "取消前已成功导入 \(result.imported.count) 张照片，其余照片未加入照片库。"
+                message: "取消前已成功导入 \(result.imported.count) 项媒体，其余项目未加入媒体库。"
             )
             return
         }
@@ -550,7 +565,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         if result.failures.isEmpty {
             alert = AppAlert(
                 title: "导入完成",
-                message: "已导入 \(result.imported.count) 张照片，均显示在“所有照片”中。"
+                message: "已导入 \(result.imported.count) 项媒体，均显示在“所有媒体”中。"
             )
         } else {
             let details = result.failures.prefix(5)
@@ -558,8 +573,8 @@ final class PhotoLibraryViewModel: ObservableObject {
                 .joined(separator: "\n")
             let remaining = max(0, result.failures.count - 5)
             alert = AppAlert(
-                title: "部分照片未导入",
-                message: "成功 \(result.imported.count) 张，失败 \(result.failures.count) 张。\n\(details)\(remaining > 0 ? "\n另有 \(remaining) 张失败。" : "")"
+                title: "部分媒体未导入",
+                message: "成功 \(result.imported.count) 项，失败 \(result.failures.count) 项。\n\(details)\(remaining > 0 ? "\n另有 \(remaining) 项失败。" : "")"
             )
         }
     }
@@ -576,8 +591,8 @@ final class PhotoLibraryViewModel: ObservableObject {
             alert = AppAlert(
                 title: "导出完成",
                 message: mode == .all
-                    ? "已将 \(result.photoCount) 张照片平铺导出到：\n\(result.archiveURL.path)"
-                    : "已导出 \(result.folderCount) 个分类文件夹、\(result.photoCount) 张照片到：\n\(result.archiveURL.path)"
+                    ? "已将 \(result.photoCount) 项媒体平铺导出到：\n\(result.archiveURL.path)"
+                    : "已导出 \(result.folderCount) 个分类文件夹、\(result.photoCount) 项媒体到：\n\(result.archiveURL.path)"
             )
         } catch is CancellationError {
             isExporting = false
