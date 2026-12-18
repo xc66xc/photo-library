@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @main
@@ -32,6 +33,13 @@ struct PhotoLibraryApp: App {
 final class AppLifecycleDelegate: NSObject, NSApplicationDelegate {
     var beforeTerminate: (() async -> Void)?
     private var terminationInProgress = false
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if let iconURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let icon = NSImage(contentsOf: iconURL) {
+            NSApp.applicationIconImage = icon
+        }
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard !terminationInProgress, let beforeTerminate else {

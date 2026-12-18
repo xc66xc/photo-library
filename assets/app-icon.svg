@@ -1,0 +1,131 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="180" y1="130" x2="846" y2="914" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#2B8077"/>
+      <stop offset="0.52" stop-color="#185D59"/>
+      <stop offset="1" stop-color="#0C3837"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientTransform="translate(337 225) rotate(49) scale(544 482)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8DD4C8" stop-opacity="0.58"/>
+      <stop offset="1" stop-color="#8DD4C8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="coral" x1="248" y1="278" x2="622" y2="722" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F6C68A"/>
+      <stop offset="0.5" stop-color="#E89065"/>
+      <stop offset="1" stop-color="#C75646"/>
+    </linearGradient>
+    <linearGradient id="meadow" x1="502" y1="244" x2="842" y2="700" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#F9D990"/>
+      <stop offset="0.5" stop-color="#C8A865"/>
+      <stop offset="1" stop-color="#66866D"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="302" y1="230" x2="720" y2="657" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C8ECE7"/>
+      <stop offset="0.46" stop-color="#9CD2CB"/>
+      <stop offset="0.76" stop-color="#E8CF9C"/>
+      <stop offset="1" stop-color="#F5BA63"/>
+    </linearGradient>
+    <linearGradient id="lake" x1="512" y1="502" x2="512" y2="668" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#4C9D96"/>
+      <stop offset="1" stop-color="#1C5B5B"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="700" y1="690" x2="804" y2="812" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFD36D"/>
+      <stop offset="1" stop-color="#F09A3F"/>
+    </linearGradient>
+    <filter id="softShadow" x="-40%" y="-40%" width="180%" height="190%">
+      <feDropShadow dx="0" dy="24" stdDeviation="24" flood-color="#052928" flood-opacity="0.34"/>
+    </filter>
+    <filter id="cardShadow" x="-40%" y="-40%" width="180%" height="190%">
+      <feDropShadow dx="0" dy="20" stdDeviation="18" flood-color="#052928" flood-opacity="0.28"/>
+    </filter>
+    <filter id="sealShadow" x="-60%" y="-60%" width="220%" height="230%">
+      <feDropShadow dx="0" dy="12" stdDeviation="10" flood-color="#082F2E" flood-opacity="0.36"/>
+    </filter>
+    <clipPath id="appClip">
+      <rect x="92" y="92" width="840" height="840" rx="190"/>
+    </clipPath>
+    <clipPath id="coralClip">
+      <rect x="194" y="256" width="402" height="420" rx="34"/>
+    </clipPath>
+    <clipPath id="meadowClip">
+      <rect x="503" y="236" width="374" height="412" rx="34"/>
+    </clipPath>
+    <clipPath id="frontClip">
+      <rect x="276" y="221" width="472" height="428" rx="35"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#appClip)">
+    <rect x="92" y="92" width="840" height="840" fill="url(#bg)"/>
+    <rect x="92" y="92" width="840" height="840" fill="url(#glow)"/>
+
+    <g opacity="0.13" stroke="#A6E1D7" stroke-width="8">
+      <circle cx="190" cy="208" r="148"/>
+      <circle cx="190" cy="208" r="226"/>
+      <circle cx="842" cy="830" r="184"/>
+      <circle cx="842" cy="830" r="278"/>
+    </g>
+
+    <path d="M92 690C252 604 353 699 462 782C585 875 744 887 932 752V932H92V690Z" fill="#0A3433" opacity="0.3"/>
+
+    <!-- Back-left photo card -->
+    <g transform="rotate(-12 397 506)" filter="url(#cardShadow)">
+      <rect x="172" y="232" width="450" height="552" rx="54" fill="#F8ECD6"/>
+      <rect x="172.75" y="232.75" width="448.5" height="550.5" rx="53.25" stroke="white" stroke-opacity="0.52" stroke-width="1.5"/>
+      <rect x="194" y="256" width="402" height="420" rx="34" fill="url(#coral)"/>
+      <g clip-path="url(#coralClip)">
+        <circle cx="494" cy="365" r="58" fill="#FFE6A3" fill-opacity="0.88"/>
+        <path d="M194 638L302 500L391 584L470 456L596 638V676H194V638Z" fill="#9F4549" fill-opacity="0.72"/>
+        <path d="M194 664L318 561L414 623L516 520L596 592V676H194V664Z" fill="#74374B" fill-opacity="0.6"/>
+      </g>
+      <rect x="254" y="730" width="210" height="18" rx="9" fill="#B5906E" fill-opacity="0.72"/>
+      <rect x="254" y="760" width="126" height="14" rx="7" fill="#B5906E" fill-opacity="0.38"/>
+    </g>
+
+    <!-- Back-right photo card -->
+    <g transform="rotate(11 690 492)" filter="url(#cardShadow)">
+      <rect x="478" y="214" width="424" height="548" rx="54" fill="#F9EDD9"/>
+      <rect x="478.75" y="214.75" width="422.5" height="546.5" rx="53.25" stroke="white" stroke-opacity="0.5" stroke-width="1.5"/>
+      <rect x="503" y="236" width="374" height="412" rx="34" fill="url(#meadow)"/>
+      <g clip-path="url(#meadowClip)">
+        <circle cx="783" cy="350" r="54" fill="#FFF3C5" fill-opacity="0.9"/>
+        <path d="M478 528C557 454 629 458 698 510C776 568 826 558 910 474V670H478V528Z" fill="#7D9A70" fill-opacity="0.8"/>
+        <path d="M478 610C582 548 660 570 734 608C792 638 850 626 910 590V678H478V610Z" fill="#456F67" fill-opacity="0.74"/>
+      </g>
+      <rect x="548" y="698" width="178" height="17" rx="8.5" fill="#9D8764" fill-opacity="0.67"/>
+      <rect x="548" y="727" width="104" height="13" rx="6.5" fill="#9D8764" fill-opacity="0.34"/>
+    </g>
+
+    <!-- Front story card -->
+    <g transform="rotate(-2 515 500)" filter="url(#softShadow)">
+      <rect x="245" y="190" width="534" height="610" rx="58" fill="#FFF9EE"/>
+      <rect x="246.25" y="191.25" width="531.5" height="607.5" rx="56.75" stroke="white" stroke-opacity="0.9" stroke-width="2.5"/>
+      <rect x="276" y="221" width="472" height="428" rx="35" fill="url(#sky)"/>
+      <g clip-path="url(#frontClip)">
+        <circle cx="660" cy="322" r="61" fill="#FFE28A"/>
+        <circle cx="660" cy="322" r="76" fill="#FFE28A" fill-opacity="0.14"/>
+        <path d="M276 470C360 392 426 375 495 430C568 488 624 447 678 403C718 370 748 366 780 392V560H276V470Z" fill="#4B8880"/>
+        <path d="M276 504C362 460 441 456 520 500C593 541 680 536 748 482V660H276V504Z" fill="#245F5E"/>
+        <path d="M276 550C386 508 474 532 558 564C632 592 705 588 748 567V660H276V550Z" fill="url(#lake)"/>
+        <path d="M330 593C403 573 461 577 521 598" stroke="#B0E1D8" stroke-opacity="0.58" stroke-width="10" stroke-linecap="round"/>
+        <path d="M536 624C594 612 640 616 676 635" stroke="#B0E1D8" stroke-opacity="0.34" stroke-width="8" stroke-linecap="round"/>
+        <path d="M356 355C386 335 418 331 446 346" stroke="white" stroke-opacity="0.58" stroke-width="12" stroke-linecap="round"/>
+      </g>
+
+      <rect x="316" y="690" width="228" height="22" rx="11" fill="#2B6E69"/>
+      <rect x="316" y="731" width="162" height="17" rx="8.5" fill="#557D77" fill-opacity="0.68"/>
+      <rect x="316" y="766" width="108" height="15" rx="7.5" fill="#557D77" fill-opacity="0.38"/>
+
+      <!-- Memory seal -->
+      <g filter="url(#sealShadow)">
+        <circle cx="748" cy="752" r="62" fill="url(#gold)"/>
+        <circle cx="747" cy="751" r="60" stroke="white" stroke-opacity="0.34" stroke-width="2"/>
+        <path d="M748 708L760 739L793 752L760 765L748 797L736 765L703 752L736 739L748 708Z" fill="#FFF9EC"/>
+        <circle cx="748" cy="752" r="9" fill="#F5B24B"/>
+      </g>
+    </g>
+  </g>
+
+  <rect x="98" y="98" width="828" height="828" rx="184" stroke="white" stroke-opacity="0.17" stroke-width="12"/>
+</svg>
