@@ -25,6 +25,12 @@ struct PhotoLibraryApp: App {
                 }
                 .keyboardShortcut("o", modifiers: .command)
                 .disabled(model.isImporting || model.isExporting)
+
+                Button("导入文件夹…") {
+                    model.chooseFolderAndImport()
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .disabled(model.isImporting || model.isExporting)
             }
         }
     }
