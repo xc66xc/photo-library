@@ -45,6 +45,7 @@ public struct Photo: Identifiable, Hashable, Sendable {
     public let motionOriginalName: String?
     public let duration: Double?
     public let sourceIdentifier: String?
+    public let contentHash: String?
 
     public init(
         id: UUID = UUID(),
@@ -62,7 +63,8 @@ public struct Photo: Identifiable, Hashable, Sendable {
         motionStorageName: String? = nil,
         motionOriginalName: String? = nil,
         duration: Double? = nil,
-        sourceIdentifier: String? = nil
+        sourceIdentifier: String? = nil,
+        contentHash: String? = nil
     ) {
         self.id = id
         self.folderID = folderID
@@ -80,6 +82,7 @@ public struct Photo: Identifiable, Hashable, Sendable {
         self.motionOriginalName = motionOriginalName
         self.duration = duration
         self.sourceIdentifier = sourceIdentifier
+        self.contentHash = contentHash
     }
 }
 

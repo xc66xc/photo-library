@@ -52,6 +52,29 @@ public actor PhotoLibraryService {
         let totalCount = groups.count + expansion.failures.count
         var imported: [Photo] = []
         var failures = expansion.failures
+        var skippedCount = 0
+        let prepared: PreparedContentHashes
+        do {
+            prepared = try await prepareContentHashes(
+                additionalTotal: totalCount,
+                onProgress: onProgress
+            )
+        } catch is CancellationError {
+            return ImportResult(
+                imported: [],
+                failures: failures,
+                skippedCount: 0
+            )
+        } catch {
+            let wrapped = wrapDatabaseError(error)
+            return ImportResult(
+                imported: [],
+                failures: [
+                    ImportFailure(fileName: "照片库", message: wrapped.localizedDescription)
+                ]
+            )
+        }
+        var knownHashes = prepared.hashes
 
         for (index, group) in groups.enumerated() {
             if Task.isCancelled {
@@ -60,22 +83,41 @@ public actor PhotoLibraryService {
             }
             onProgress?(
                 ImportProgress(
-                    completed: expansion.failures.count + index,
-                    total: totalCount,
+                    completed: prepared.processedCount + expansion.failures.count + index,
+                    total: prepared.totalCount,
                     currentFileName: group.displayName
                 )
             )
             do {
-                let photo: Photo
+                let photo: Photo?
                 switch group {
                 case .photo(let url):
-                    photo = try importSinglePhoto(from: url)
+                    photo = try importSinglePhoto(
+                        from: url,
+                        knownHashes: knownHashes
+                    )
                 case .video(let url):
-                    photo = try await importSingleVideo(from: url)
+                    photo = try await importSingleVideo(
+                        from: url,
+                        knownHashes: knownHashes
+                    )
                 case .livePhoto(let still, let motion):
-                    photo = try await importLivePhoto(stillURL: still, motionURL: motion)
+                    photo = try await importLivePhoto(
+                        stillURL: still,
+                        motionURL: motion,
+                        knownHashes: knownHashes
+                    )
                 }
-                imported.append(photo)
+                if let photo {
+                    imported.append(photo)
+                    if let hash = photo.contentHash {
+                        knownHashes.insert(hash)
+                    }
+                } else {
+                    skippedCount += 1
+                }
+            } catch is CancellationError {
+                break
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? "导入失败。"
                 failures.append(
@@ -89,15 +131,19 @@ public actor PhotoLibraryService {
 
         onProgress?(
             ImportProgress(
-                completed: imported.count + failures.count,
-                total: totalCount,
+                completed: prepared.processedCount + imported.count + failures.count + skippedCount,
+                total: prepared.totalCount,
                 currentFileName: ""
             )
         )
         logger.info(
-            "import finished imported=\(imported.count) failed=\(failures.count)"
+            "import finished imported=\(imported.count) skipped=\(skippedCount) failed=\(failures.count)"
         )
-        return ImportResult(imported: imported, failures: failures)
+        return ImportResult(
+            imported: imported,
+            failures: failures,
+            skippedCount: skippedCount
+        )
     }
 
     private func expandImportInputs(
@@ -302,11 +348,16 @@ public actor PhotoLibraryService {
         } catch {
             throw wrapDatabaseError(error)
         }
+        let prepared = try await prepareContentHashes(
+            additionalTotal: assets.count,
+            onProgress: onProgress
+        )
 
         var imported: [Photo] = []
         var failures: [ImportFailure] = []
         var skippedCount = 0
         var knownIdentifiers = existingIdentifiers
+        var knownHashes = prepared.hashes
 
         for index in 0..<assets.count {
             if Task.isCancelled {
@@ -317,8 +368,8 @@ public actor PhotoLibraryService {
             let displayName = resources.first?.originalFilename ?? "Apple 照片 \(index + 1)"
             onProgress?(
                 ImportProgress(
-                    completed: index,
-                    total: assets.count,
+                    completed: prepared.processedCount + index,
+                    total: prepared.totalCount,
                     currentFileName: displayName
                 )
             )
@@ -332,10 +383,18 @@ public actor PhotoLibraryService {
                 let photo = try await importAppleAsset(
                     asset,
                     resources: resources,
-                    displayName: displayName
+                    displayName: displayName,
+                    knownHashes: knownHashes
                 )
-                imported.append(photo)
-                knownIdentifiers.insert(asset.localIdentifier)
+                if let photo {
+                    imported.append(photo)
+                    knownIdentifiers.insert(asset.localIdentifier)
+                    if let hash = photo.contentHash {
+                        knownHashes.insert(hash)
+                    }
+                } else {
+                    skippedCount += 1
+                }
             } catch is CancellationError {
                 break
             } catch {
@@ -349,8 +408,8 @@ public actor PhotoLibraryService {
 
         onProgress?(
             ImportProgress(
-                completed: imported.count + failures.count + skippedCount,
-                total: assets.count,
+                    completed: prepared.processedCount + imported.count + failures.count + skippedCount,
+                    total: prepared.totalCount,
                 currentFileName: ""
             )
         )
@@ -400,8 +459,9 @@ public actor PhotoLibraryService {
     private func importAppleAsset(
         _ asset: PHAsset,
         resources: [PHAssetResource],
-        displayName: String
-    ) async throws -> Photo {
+        displayName: String,
+        knownHashes: Set<String>
+    ) async throws -> Photo? {
         let temporaryDirectory = paths.stagingURL.appendingPathComponent(
             "apple-\(UUID().uuidString)",
             isDirectory: true
@@ -423,7 +483,8 @@ public actor PhotoLibraryService {
             try await exportResource(videoResource, to: videoURL)
             return try await importSingleVideo(
                 from: videoURL,
-                sourceIdentifier: asset.localIdentifier
+                sourceIdentifier: asset.localIdentifier,
+                knownHashes: knownHashes
             )
         }
 
@@ -452,7 +513,8 @@ public actor PhotoLibraryService {
             return try await importLivePhoto(
                 stillURL: photoURL,
                 motionURL: motionURL,
-                sourceIdentifier: asset.localIdentifier
+                sourceIdentifier: asset.localIdentifier,
+                knownHashes: knownHashes
             )
         }
 
@@ -467,7 +529,8 @@ public actor PhotoLibraryService {
         try await exportResource(photoResource, to: photoURL)
         return try importSinglePhoto(
             from: photoURL,
-            sourceIdentifier: asset.localIdentifier
+            sourceIdentifier: asset.localIdentifier,
+            knownHashes: knownHashes
         )
     }
 
@@ -571,6 +634,72 @@ public actor PhotoLibraryService {
         }
     }
 
+    private struct PreparedContentHashes {
+        let hashes: Set<String>
+        let processedCount: Int
+        let totalCount: Int
+    }
+
+    private func prepareContentHashes(
+        additionalTotal: Int,
+        onProgress: (@Sendable (ImportProgress) -> Void)?
+    ) async throws -> PreparedContentHashes {
+        let photos = try database.fetchPhotos()
+        var hashes = Set<String>()
+        var missing: [Photo] = []
+
+        for photo in photos {
+            let stillURL = paths.originalsURL.appendingPathComponent(photo.storageName)
+            guard fileManager.fileExists(atPath: stillURL.path) else { continue }
+            if let motionStorageName = photo.motionStorageName {
+                let motionURL = paths.originalsURL.appendingPathComponent(motionStorageName)
+                guard fileManager.fileExists(atPath: motionURL.path) else { continue }
+            }
+            if let contentHash = photo.contentHash {
+                hashes.insert(contentHash)
+            } else {
+                missing.append(photo)
+            }
+        }
+
+        let totalCount = missing.count + additionalTotal
+        for (index, photo) in missing.enumerated() {
+            try Task.checkCancellation()
+            onProgress?(
+                ImportProgress(
+                    completed: index,
+                    total: totalCount,
+                    currentFileName: "正在检查已有媒体：\(photo.originalName)"
+                )
+            )
+            do {
+                let hash = try contentHash(forStored: photo)
+                try database.updateContentHash(photoID: photo.id, hash: hash)
+                hashes.insert(hash)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                logger.error(
+                    "[error] content hash backfill failed photo=\(photo.id.uuidString, privacy: .public)"
+                )
+            }
+        }
+        return PreparedContentHashes(
+            hashes: hashes,
+            processedCount: missing.count,
+            totalCount: totalCount
+        )
+    }
+
+    private func contentHash(forStored photo: Photo) throws -> String {
+        let stillURL = paths.originalsURL.appendingPathComponent(photo.storageName)
+        if let motionStorageName = photo.motionStorageName {
+            let motionURL = paths.originalsURL.appendingPathComponent(motionStorageName)
+            return try PhotoHasher.sha256(livePhotoStill: stillURL, motion: motionURL)
+        }
+        return try PhotoHasher.sha256(fileAt: stillURL)
+    }
+
     private func makeImportGroups(from urls: [URL]) -> [ImportGroup] {
         var groups: [ImportGroup] = []
         var consumed = Set<Int>()
@@ -619,8 +748,9 @@ public actor PhotoLibraryService {
 
     private func importSinglePhoto(
         from sourceURL: URL,
-        sourceIdentifier: String? = nil
-    ) throws -> Photo {
+        sourceIdentifier: String? = nil,
+        knownHashes: Set<String>
+    ) throws -> Photo? {
         let photoID = UUID()
         let originalName = sourceURL.lastPathComponent
         let storageName = "\(photoID.uuidString).\(ImageProcessor.fileExtension(for: sourceURL))"
@@ -628,22 +758,20 @@ public actor PhotoLibraryService {
         let originalDestination = paths.originalsURL.appendingPathComponent(storageName)
         let thumbnailDestination = paths.thumbnailsURL.appendingPathComponent(thumbnailName)
 
-        let metadata: ImportedImageMetadata
         do {
-            metadata = try ImageProcessor.process(
-                sourceURL: sourceURL,
+            try fileManager.copyItem(at: sourceURL, to: originalDestination)
+            let contentHash = try PhotoHasher.sha256(fileAt: originalDestination)
+            if knownHashes.contains(contentHash) {
+                try? fileManager.removeItem(at: originalDestination)
+                return nil
+            }
+            let metadata = try ImageProcessor.process(
+                sourceURL: originalDestination,
                 originalName: originalName,
                 storageName: storageName,
                 thumbnailURL: thumbnailDestination
             )
-        } catch {
-            try? fileManager.removeItem(at: thumbnailDestination)
-            throw error
-        }
-
-        do {
-            try fileManager.copyItem(at: sourceURL, to: originalDestination)
-            let values = try sourceURL.resourceValues(forKeys: [.fileSizeKey])
+            let values = try originalDestination.resourceValues(forKeys: [.fileSizeKey])
             let photo = Photo(
                 id: photoID,
                 originalName: originalName,
@@ -654,7 +782,8 @@ public actor PhotoLibraryService {
                 width: metadata.width,
                 height: metadata.height,
                 fileSize: Int64(values.fileSize ?? 0),
-                sourceIdentifier: sourceIdentifier
+                sourceIdentifier: sourceIdentifier,
+                contentHash: contentHash
             )
             do {
                 try database.insertPhoto(photo)
@@ -664,6 +793,10 @@ public actor PhotoLibraryService {
                 throw wrapDatabaseError(error)
             }
             return photo
+        } catch is CancellationError {
+            try? fileManager.removeItem(at: originalDestination)
+            try? fileManager.removeItem(at: thumbnailDestination)
+            throw CancellationError()
         } catch let error as PhotoLibraryError {
             try? fileManager.removeItem(at: originalDestination)
             try? fileManager.removeItem(at: thumbnailDestination)
@@ -677,8 +810,9 @@ public actor PhotoLibraryService {
 
     private func importSingleVideo(
         from sourceURL: URL,
-        sourceIdentifier: String? = nil
-    ) async throws -> Photo {
+        sourceIdentifier: String? = nil,
+        knownHashes: Set<String>
+    ) async throws -> Photo? {
         let photoID = UUID()
         let originalName = sourceURL.lastPathComponent
         let storageName = "\(photoID.uuidString).\(ImageProcessor.fileExtension(for: sourceURL))"
@@ -686,21 +820,19 @@ public actor PhotoLibraryService {
         let originalDestination = paths.originalsURL.appendingPathComponent(storageName)
         let thumbnailDestination = paths.thumbnailsURL.appendingPathComponent(thumbnailName)
 
-        let metadata: ImportedVideoMetadata
         do {
-            metadata = try await VideoProcessor.process(
-                sourceURL: sourceURL,
+            try fileManager.copyItem(at: sourceURL, to: originalDestination)
+            let contentHash = try PhotoHasher.sha256(fileAt: originalDestination)
+            if knownHashes.contains(contentHash) {
+                try? fileManager.removeItem(at: originalDestination)
+                return nil
+            }
+            let metadata = try await VideoProcessor.process(
+                sourceURL: originalDestination,
                 originalName: originalName,
                 thumbnailURL: thumbnailDestination
             )
-        } catch {
-            try? fileManager.removeItem(at: thumbnailDestination)
-            throw error
-        }
-
-        do {
-            try fileManager.copyItem(at: sourceURL, to: originalDestination)
-            let values = try sourceURL.resourceValues(forKeys: [.fileSizeKey])
+            let values = try originalDestination.resourceValues(forKeys: [.fileSizeKey])
             let photo = Photo(
                 id: photoID,
                 originalName: originalName,
@@ -713,7 +845,8 @@ public actor PhotoLibraryService {
                 fileSize: Int64(values.fileSize ?? 0),
                 mediaKind: .video,
                 duration: metadata.duration,
-                sourceIdentifier: sourceIdentifier
+                sourceIdentifier: sourceIdentifier,
+                contentHash: contentHash
             )
             do {
                 try database.insertPhoto(photo)
@@ -723,6 +856,10 @@ public actor PhotoLibraryService {
                 throw wrapDatabaseError(error)
             }
             return photo
+        } catch is CancellationError {
+            try? fileManager.removeItem(at: originalDestination)
+            try? fileManager.removeItem(at: thumbnailDestination)
+            throw CancellationError()
         } catch let error as PhotoLibraryError {
             try? fileManager.removeItem(at: originalDestination)
             try? fileManager.removeItem(at: thumbnailDestination)
@@ -737,8 +874,9 @@ public actor PhotoLibraryService {
     private func importLivePhoto(
         stillURL: URL,
         motionURL: URL,
-        sourceIdentifier: String? = nil
-    ) async throws -> Photo {
+        sourceIdentifier: String? = nil,
+        knownHashes: Set<String>
+    ) async throws -> Photo? {
         let photoID = UUID()
         let originalName = stillURL.lastPathComponent
         let storageName = "\(photoID.uuidString).\(ImageProcessor.fileExtension(for: stillURL))"
@@ -748,30 +886,31 @@ public actor PhotoLibraryService {
         let motionDestination = paths.originalsURL.appendingPathComponent(motionStorageName)
         let thumbnailDestination = paths.thumbnailsURL.appendingPathComponent(thumbnailName)
 
-        let imageMetadata: ImportedImageMetadata
-        let motionMetadata: ImportedVideoMetadata
         do {
-            imageMetadata = try ImageProcessor.process(
-                sourceURL: stillURL,
+            try fileManager.copyItem(at: stillURL, to: originalDestination)
+            try fileManager.copyItem(at: motionURL, to: motionDestination)
+            let contentHash = try PhotoHasher.sha256(
+                livePhotoStill: originalDestination,
+                motion: motionDestination
+            )
+            if knownHashes.contains(contentHash) {
+                try? fileManager.removeItem(at: originalDestination)
+                try? fileManager.removeItem(at: motionDestination)
+                return nil
+            }
+            let imageMetadata = try ImageProcessor.process(
+                sourceURL: originalDestination,
                 originalName: originalName,
                 storageName: storageName,
                 thumbnailURL: thumbnailDestination
             )
-            motionMetadata = try await VideoProcessor.process(
-                sourceURL: motionURL,
+            let motionMetadata = try await VideoProcessor.process(
+                sourceURL: motionDestination,
                 originalName: motionURL.lastPathComponent,
                 thumbnailURL: nil
             )
-        } catch {
-            try? fileManager.removeItem(at: thumbnailDestination)
-            throw error
-        }
-
-        do {
-            try fileManager.copyItem(at: stillURL, to: originalDestination)
-            try fileManager.copyItem(at: motionURL, to: motionDestination)
-            let stillSize = try stillURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
-            let motionSize = try motionURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            let stillSize = try originalDestination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            let motionSize = try motionDestination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             let photo = Photo(
                 id: photoID,
                 originalName: originalName,
@@ -786,7 +925,8 @@ public actor PhotoLibraryService {
                 motionStorageName: motionStorageName,
                 motionOriginalName: motionURL.lastPathComponent,
                 duration: motionMetadata.duration,
-                sourceIdentifier: sourceIdentifier
+                sourceIdentifier: sourceIdentifier,
+                contentHash: contentHash
             )
             do {
                 try database.insertPhoto(photo)
@@ -797,6 +937,11 @@ public actor PhotoLibraryService {
                 throw wrapDatabaseError(error)
             }
             return photo
+        } catch is CancellationError {
+            try? fileManager.removeItem(at: originalDestination)
+            try? fileManager.removeItem(at: motionDestination)
+            try? fileManager.removeItem(at: thumbnailDestination)
+            throw CancellationError()
         } catch let error as PhotoLibraryError {
             try? fileManager.removeItem(at: originalDestination)
             try? fileManager.removeItem(at: motionDestination)

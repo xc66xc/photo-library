@@ -534,14 +534,19 @@ private func testVersionOneDatabaseMigratesToMediaSchema() async throws {
     try expect(snapshot.photos[0].story == "旧照片", "旧照片故事应保留")
     try expect(snapshot.photos[0].motionStorageName == nil, "旧照片不应有配对视频")
     try expect(snapshot.photos[0].sourceIdentifier == nil, "旧照片不应有 Apple 来源标识")
+    try expect(snapshot.photos[0].contentHash == nil, "缺失原件的旧记录无法补算摘要")
     let schemaState = try sqliteOutput(
         databasePath: paths.databaseURL.path,
-        sql: "PRAGMA user_version; SELECT name FROM sqlite_master WHERE type='index' AND name='idx_photos_source_identifier';"
+        sql: "PRAGMA user_version; SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_photos_source_identifier','idx_photos_content_hash');"
     )
-    try expect(schemaState.contains("3"), "数据库应迁移到 schema v3")
+    try expect(schemaState.contains("4"), "数据库应迁移到 schema v4")
     try expect(
         schemaState.contains("idx_photos_source_identifier"),
         "应创建 Apple 来源标识唯一索引"
+    )
+    try expect(
+        schemaState.contains("idx_photos_content_hash"),
+        "应创建精确内容摘要索引"
     )
 }
 
@@ -574,6 +579,82 @@ private func testRecursiveFolderImportSkipsHiddenAndUnsupportedFiles() async thr
     )
 }
 
+private func testExactDuplicateContentIsSkipped() async throws {
+    let harness = try await makeHarness()
+    defer { try? FileManager.default.removeItem(at: harness.root) }
+
+    let first = try makeJPEG(named: "原图.jpg", color: (0.4, 0.6, 0.7), in: harness.sources)
+    let duplicateDirectory = harness.sources.appendingPathComponent("副本", isDirectory: true)
+    try FileManager.default.createDirectory(at: duplicateDirectory, withIntermediateDirectories: true)
+    let duplicate = duplicateDirectory.appendingPathComponent("不同文件名.jpg")
+    try FileManager.default.copyItem(at: first, to: duplicate)
+
+    let firstImport = await harness.service.importPhotos(from: [first, duplicate])
+    try expect(firstImport.imported.count == 1, "相同内容的不同文件名只应导入一项")
+    try expect(firstImport.skippedCount == 1, "第二份相同内容应计为跳过")
+    try expect(firstImport.imported[0].contentHash != nil, "导入项目应保存内容摘要")
+
+    let repeatedImport = await harness.service.importPhotos(from: [first])
+    try expect(repeatedImport.imported.isEmpty, "再次导入相同文件不应新增")
+    try expect(repeatedImport.skippedCount == 1, "再次导入应报告一个重复项目")
+
+    let liveDirectoryA = harness.sources.appendingPathComponent("实况A", isDirectory: true)
+    let liveDirectoryB = harness.sources.appendingPathComponent("实况B", isDirectory: true)
+    for directory in [liveDirectoryA, liveDirectoryB] {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    let liveStill = try makeJPEG(named: "LIVE.jpg", color: (0.7, 0.3, 0.2), in: liveDirectoryA)
+    let liveMotion = try makeMOV(named: "LIVE.mov", in: liveDirectoryA)
+    let liveStillCopy = liveDirectoryB.appendingPathComponent("RENAMED.jpg")
+    let liveMotionCopy = liveDirectoryB.appendingPathComponent("RENAMED.mov")
+    try FileManager.default.copyItem(at: liveStill, to: liveStillCopy)
+    try FileManager.default.copyItem(at: liveMotion, to: liveMotionCopy)
+
+    let liveImport = await harness.service.importPhotos(from: [liveStill, liveMotion])
+    try expect(liveImport.imported.count == 1, "应导入一个 Live Photo")
+    let duplicateLiveImport = await harness.service.importPhotos(from: [liveStillCopy, liveMotionCopy])
+    try expect(duplicateLiveImport.imported.isEmpty, "相同照片与 MOV 的 Live Photo 应判定重复")
+    try expect(duplicateLiveImport.skippedCount == 1, "重复 Live Photo 应计为跳过")
+    let snapshot = try await harness.service.snapshot()
+    try expect(snapshot.photos.count == 2, "照片库应保留一项普通照片和一项 Live Photo")
+}
+
+private func testExistingLibraryBackfillsContentHashes() async throws {
+    let harness = try await makeHarness()
+    defer { try? FileManager.default.removeItem(at: harness.root) }
+    let source = try makeJPEG(named: "补算.jpg", color: (0.3, 0.6, 0.4), in: harness.sources)
+    let imported = await harness.service.importPhotos(from: [source]).imported
+    let originalHash = try imported[0].contentHash.unwrap("导入时应生成内容摘要")
+
+    _ = try sqliteOutput(
+        databasePath: harness.paths.databaseURL.path,
+        sql: "UPDATE photos SET content_hash = NULL;"
+    )
+    let reopened = try PhotoLibraryService(rootURL: harness.paths.rootURL)
+    _ = try await reopened.bootstrap()
+    let repeated = await reopened.importPhotos(from: [source])
+    try expect(repeated.imported.isEmpty, "缺失摘要的旧项目应在导入前补算并参与查重")
+    try expect(repeated.skippedCount == 1, "补算后相同内容应被跳过")
+    let snapshot = try await reopened.snapshot()
+    try expect(snapshot.photos.count == 1, "补算摘要不应改变项目数量")
+    try expect(snapshot.photos[0].contentHash == originalHash, "导入流程应补算既有原件的摘要")
+}
+
+private func testMissingOriginalDoesNotBlockReimport() async throws {
+    let harness = try await makeHarness()
+    defer { try? FileManager.default.removeItem(at: harness.root) }
+    let source = try makeJPEG(named: "可恢复.jpg", color: (0.6, 0.4, 0.7), in: harness.sources)
+    let first = await harness.service.importPhotos(from: [source]).imported
+    let originalURL = harness.paths.originalsURL.appendingPathComponent(first[0].storageName)
+    try FileManager.default.removeItem(at: originalURL)
+
+    let reimport = await harness.service.importPhotos(from: [source])
+    try expect(reimport.imported.count == 1, "原件缺失时同一文件应允许重新导入恢复")
+    try expect(reimport.skippedCount == 0, "失效摘要不应把可恢复文件当成重复项")
+    let snapshot = try await harness.service.snapshot()
+    try expect(snapshot.photos.count == 2, "旧缺失记录保留，同时新增一份可读取原件")
+}
+
 private extension Optional {
     func unwrap(_ message: String) throws -> Wrapped {
         guard let self else {
@@ -596,7 +677,10 @@ private struct PhotoLibraryTestRunner {
             ("ZIP 反斜杠路径校验", testBackslashFolderNameIsRejected),
             ("视频与 Live Photo 导入导出删除", testVideoAndLivePhotoImportExportAndDelete),
             ("v1 数据库迁移到媒体模型", testVersionOneDatabaseMigratesToMediaSchema),
-            ("递归文件夹导入", testRecursiveFolderImportSkipsHiddenAndUnsupportedFiles)
+            ("递归文件夹导入", testRecursiveFolderImportSkipsHiddenAndUnsupportedFiles),
+            ("精确内容重复检查", testExactDuplicateContentIsSkipped),
+            ("既有媒体补算内容摘要", testExistingLibraryBackfillsContentHashes),
+            ("原件缺失不阻止重新导入", testMissingOriginalDoesNotBlockReimport)
         ]
 
         var failures = 0

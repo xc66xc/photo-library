@@ -639,23 +639,32 @@ final class PhotoLibraryViewModel: ObservableObject {
         if wasCancelled {
             alert = AppAlert(
                 title: "已取消导入",
-                message: "取消前已成功导入 \(result.imported.count) 项媒体，其余项目未加入媒体库。"
+                message: "取消前已成功导入 \(result.imported.count) 项媒体，跳过重复 \(result.skippedCount) 项。"
             )
             return
         }
 
         if result.imported.isEmpty && result.failures.isEmpty {
-            alert = AppAlert(
-                title: "没有可导入的媒体",
-                message: "所选文件夹中没有找到支持的照片、视频或 Live Photo。"
-            )
+            if result.skippedCount > 0 {
+                alert = AppAlert(
+                    title: "没有新增媒体",
+                    message: "发现 \(result.skippedCount) 个内容完全相同的重复项目，已全部跳过。"
+                )
+            } else {
+                alert = AppAlert(
+                    title: "没有可导入的媒体",
+                    message: "所选文件夹中没有找到支持的照片、视频或 Live Photo。"
+                )
+            }
             return
         }
 
         if result.failures.isEmpty {
             alert = AppAlert(
                 title: "导入完成",
-                message: "已导入 \(result.imported.count) 项媒体，均显示在“所有媒体”中。"
+                message: result.skippedCount > 0
+                    ? "新增 \(result.imported.count) 项，跳过 \(result.skippedCount) 个重复项目。"
+                    : "已导入 \(result.imported.count) 项媒体，均显示在“所有媒体”中。"
             )
         } else {
             let details = result.failures.prefix(5)
@@ -664,7 +673,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             let remaining = max(0, result.failures.count - 5)
             alert = AppAlert(
                 title: "部分媒体未导入",
-                message: "成功 \(result.imported.count) 项，失败 \(result.failures.count) 项。\n\(details)\(remaining > 0 ? "\n另有 \(remaining) 项失败。" : "")"
+                message: "新增 \(result.imported.count) 项，跳过重复 \(result.skippedCount) 项，失败 \(result.failures.count) 项。\n\(details)\(remaining > 0 ? "\n另有 \(remaining) 项失败。" : "")"
             )
         }
     }
@@ -694,7 +703,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             if wasCancelled {
                 alert = AppAlert(
                     title: "已取消从 Apple 照片导入",
-                    message: "取消前已新增 \(result.imported.count) 项，跳过已导入 \(result.skippedCount) 项。\(limitedAccessNotice(result))",
+                    message: "取消前已新增 \(result.imported.count) 项，跳过重复或此前导入 \(result.skippedCount) 项。\(limitedAccessNotice(result))",
                     opensPhotoSettings: result.limitedPhotoAccess
                 )
                 return
@@ -704,8 +713,8 @@ final class PhotoLibraryViewModel: ObservableObject {
                 alert = AppAlert(
                     title: "Apple 照片导入完成",
                     message: (result.imported.isEmpty
-                        ? "没有新增项目；已跳过 \(result.skippedCount) 项此前导入过的内容。"
-                        : "新增 \(result.imported.count) 项，跳过已导入 \(result.skippedCount) 项。")
+                        ? "没有新增项目；已跳过 \(result.skippedCount) 项重复或此前导入过的内容。"
+                        : "新增 \(result.imported.count) 项，跳过重复或此前导入 \(result.skippedCount) 项。")
                         + limitedAccessNotice(result),
                     opensPhotoSettings: result.limitedPhotoAccess
                 )
@@ -716,7 +725,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 let remaining = max(0, result.failures.count - 5)
                 alert = AppAlert(
                     title: "部分 Apple 照片未导入",
-                    message: "新增 \(result.imported.count) 项，跳过 \(result.skippedCount) 项，失败 \(result.failures.count) 项。\n\(details)\(remaining > 0 ? "\n另有 \(remaining) 项失败。" : "")\(limitedAccessNotice(result))",
+                    message: "新增 \(result.imported.count) 项，跳过重复或此前导入 \(result.skippedCount) 项，失败 \(result.failures.count) 项。\n\(details)\(remaining > 0 ? "\n另有 \(remaining) 项失败。" : "")\(limitedAccessNotice(result))",
                     opensPhotoSettings: result.limitedPhotoAccess
                 )
             }
