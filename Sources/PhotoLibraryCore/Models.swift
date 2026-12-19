@@ -44,6 +44,7 @@ public struct Photo: Identifiable, Hashable, Sendable {
     public let motionStorageName: String?
     public let motionOriginalName: String?
     public let duration: Double?
+    public let sourceIdentifier: String?
 
     public init(
         id: UUID = UUID(),
@@ -60,7 +61,8 @@ public struct Photo: Identifiable, Hashable, Sendable {
         mediaKind: MediaKind = .photo,
         motionStorageName: String? = nil,
         motionOriginalName: String? = nil,
-        duration: Double? = nil
+        duration: Double? = nil,
+        sourceIdentifier: String? = nil
     ) {
         self.id = id
         self.folderID = folderID
@@ -77,6 +79,7 @@ public struct Photo: Identifiable, Hashable, Sendable {
         self.motionStorageName = motionStorageName
         self.motionOriginalName = motionOriginalName
         self.duration = duration
+        self.sourceIdentifier = sourceIdentifier
     }
 }
 
@@ -148,10 +151,19 @@ public struct ImportFailure: Identifiable, Hashable, Sendable {
 public struct ImportResult: Sendable {
     public let imported: [Photo]
     public let failures: [ImportFailure]
+    public let skippedCount: Int
+    public let limitedPhotoAccess: Bool
 
-    public init(imported: [Photo], failures: [ImportFailure]) {
+    public init(
+        imported: [Photo],
+        failures: [ImportFailure],
+        skippedCount: Int = 0,
+        limitedPhotoAccess: Bool = false
+    ) {
         self.imported = imported
         self.failures = failures
+        self.skippedCount = skippedCount
+        self.limitedPhotoAccess = limitedPhotoAccess
     }
 }
 
@@ -206,6 +218,8 @@ public enum PhotoLibraryError: LocalizedError, Sendable {
     case noFolders
     case emptyLibrary
     case exportFailed(String)
+    case photoLibraryAccessDenied
+    case photoLibraryResourceUnavailable(String)
 
     public var errorDescription: String? {
         switch self {
@@ -227,6 +241,10 @@ public enum PhotoLibraryError: LocalizedError, Sendable {
             return "还没有分类文件夹，请先建立分类。"
         case .emptyLibrary:
             return "照片库里还没有照片。"
+        case .photoLibraryAccessDenied:
+            return "没有 Apple 照片图库访问权限。请在“系统设置 → 隐私与安全性 → 照片”中允许访问后重试。"
+        case .photoLibraryResourceUnavailable(let name):
+            return "无法读取 Apple 照片中的“\(name)”。如果原件位于 iCloud，请检查网络后重试。"
         }
     }
 }

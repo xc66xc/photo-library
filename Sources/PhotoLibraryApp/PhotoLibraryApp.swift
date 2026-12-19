@@ -31,6 +31,12 @@ struct PhotoLibraryApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(model.isImporting || model.isExporting)
+
+                Button("从 Apple 照片导入…") {
+                    model.startApplePhotosImport()
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .disabled(model.isImporting || model.isExporting)
             }
         }
     }

@@ -64,6 +64,15 @@ struct LibraryContentView: View {
                     .buttonStyle(PanelButtonStyle())
                     .disabled(model.isImporting || model.isExporting)
 
+                    Button {
+                        model.startApplePhotosImport()
+                    } label: {
+                        Label("Apple 照片", systemImage: "photo.stack")
+                    }
+                    .buttonStyle(PanelButtonStyle())
+                    .disabled(model.isImporting || model.isExporting)
+                    .help("从 macOS“照片”App 的系统图库增量导入")
+
                     Button("全量导出") {
                         model.presentExportSheet(mode: .all)
                     }
@@ -353,6 +362,13 @@ private struct EmptyLibraryView: View {
                     model.chooseFolderAndImport()
                 } label: {
                     Label("导入整个文件夹", systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(PanelButtonStyle())
+
+                Button {
+                    model.startApplePhotosImport()
+                } label: {
+                    Label("从 Apple 照片导入", systemImage: "photo.stack")
                 }
                 .buttonStyle(PanelButtonStyle())
             }
