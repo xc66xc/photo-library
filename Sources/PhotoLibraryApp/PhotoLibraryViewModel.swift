@@ -427,7 +427,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         do {
             try await service.movePhotos(ids: ids, to: folderID)
             snapshot = try await service.snapshot()
-            if isMultiSelecting {
+            if isMultiSelecting || ids.count > 1 {
                 isMultiSelecting = false
                 selectedPhotoIDs.removeAll()
                 selectionAnchorID = nil
