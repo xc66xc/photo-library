@@ -101,9 +101,41 @@ struct LibraryContentView: View {
 
                 Spacer()
 
-                Text("按导入时间 · 最新在前")
-                    .font(.system(size: 11))
-                    .foregroundStyle(AppTheme.textSoft)
+                HStack(spacing: 10) {
+                    Button {
+                        model.toggleMultiSelectMode()
+                    } label: {
+                        Label(
+                            model.isMultiSelecting ? "完成" : "多选",
+                            systemImage: model.isMultiSelecting
+                                ? "checkmark.circle.fill"
+                                : "checkmark.circle"
+                        )
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(
+                            model.isMultiSelecting ? AppTheme.accentStrong : AppTheme.textSoft
+                        )
+                        .padding(.horizontal, 9)
+                        .frame(height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(model.isMultiSelecting ? AppTheme.accentSoft : AppTheme.surface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .stroke(
+                                    model.isMultiSelecting ? AppTheme.accent.opacity(0.35) : AppTheme.border,
+                                    lineWidth: 1
+                                )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help(model.isMultiSelecting ? "退出多选" : "进入多选，可直接点击多个项目")
+
+                    Text("按导入时间 · 最新在前")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AppTheme.textSoft)
+                }
             }
         }
         .padding(.horizontal, 24)
@@ -145,7 +177,8 @@ struct LibraryContentView: View {
                     PhotoCardView(
                         photo: photo,
                         path: model.folderPath(for: photo.folderID),
-                        isSelected: model.selectedPhotoIDs.contains(photo.id)
+                        isSelected: model.selectedPhotoIDs.contains(photo.id),
+                        isMultiSelecting: model.isMultiSelecting
                     )
                     .environmentObject(model)
                 }
@@ -162,6 +195,7 @@ private struct PhotoCardView: View {
     let photo: Photo
     let path: String?
     let isSelected: Bool
+    let isMultiSelecting: Bool
     @EnvironmentObject private var model: PhotoLibraryViewModel
     @State private var image: NSImage?
 
@@ -202,12 +236,19 @@ private struct PhotoCardView: View {
                 }
             }
             .overlay(alignment: .topLeading) {
-                if isSelected {
+                if isSelected || isMultiSelecting {
                     ZStack {
-                        Circle().fill(AppTheme.accent)
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white)
+                        Circle()
+                            .fill(isSelected ? AppTheme.accent : Color.black.opacity(0.32))
+                        if isSelected {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(.white)
+                        } else {
+                            Circle()
+                                .stroke(Color.white.opacity(0.95), lineWidth: 1.5)
+                                .padding(2)
+                        }
                     }
                     .frame(width: 22, height: 22)
                     .shadow(color: .black.opacity(0.25), radius: 3, y: 1)

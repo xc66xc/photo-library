@@ -95,6 +95,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published private(set) var importProgress: ImportProgress?
     @Published private(set) var storySaveState: StorySaveState = .saved
     @Published var selectedPhotoIDs = Set<UUID>()
+    @Published var isMultiSelecting = false
     @Published var activeFolderID: UUID?
     @Published var filter: PhotoFilter = .all
     @Published var expandedFolderIDs = Set<UUID>()
@@ -159,11 +160,13 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     var singleSelectedPhoto: Photo? {
-        guard selectedPhotoIDs.count == 1, let id = selectedPhotoIDs.first else { return nil }
+        guard !isMultiSelecting,
+              selectedPhotoIDs.count == 1,
+              let id = selectedPhotoIDs.first else { return nil }
         return snapshot.photos.first { $0.id == id }
     }
 
-    var isInspectorVisible: Bool { !selectedPhotoIDs.isEmpty }
+    var isInspectorVisible: Bool { isMultiSelecting || !selectedPhotoIDs.isEmpty }
 
     var activeFolder: PhotoFolder? {
         guard let activeFolderID else { return nil }
@@ -225,6 +228,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func selectFolder(_ id: UUID?) {
+        isMultiSelecting = false
         activeFolderID = id
         filter = .all
         selectedPhotoIDs.removeAll()
@@ -259,8 +263,17 @@ final class PhotoLibraryViewModel: ObservableObject {
         expandedFolderIDs.contains(id)
     }
 
+    func toggleMultiSelectMode() {
+        isMultiSelecting.toggle()
+        if !isMultiSelecting {
+            selectedPhotoIDs.removeAll()
+            selectionAnchorID = nil
+            syncStoryDraftFromSelection()
+        }
+    }
+
     func selectPhoto(_ photo: Photo, modifiers: NSEvent.ModifierFlags) {
-        if modifiers.contains(.command) {
+        if modifiers.contains(.command) || (isMultiSelecting && !modifiers.contains(.shift)) {
             if selectedPhotoIDs.contains(photo.id) {
                 selectedPhotoIDs.remove(photo.id)
                 if selectionAnchorID == photo.id {
@@ -284,6 +297,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func clearSelection() {
+        isMultiSelecting = false
         selectedPhotoIDs.removeAll()
         selectionAnchorID = nil
         syncStoryDraftFromSelection()
@@ -415,6 +429,12 @@ final class PhotoLibraryViewModel: ObservableObject {
         do {
             try await service.movePhotos(ids: ids, to: folderID)
             snapshot = try await service.snapshot()
+            if isMultiSelecting {
+                isMultiSelecting = false
+                selectedPhotoIDs.removeAll()
+                selectionAnchorID = nil
+                syncStoryDraftFromSelection()
+            }
             moveRequest = nil
             return true
         } catch {
