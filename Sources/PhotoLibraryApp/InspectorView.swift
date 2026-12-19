@@ -21,6 +21,7 @@ struct InspectorView: View {
 private struct SinglePhotoInspector: View {
     let photo: Photo
     @EnvironmentObject private var model: PhotoLibraryViewModel
+    @State private var showsEnlarged = false
 
     private var path: String? {
         model.folderPath(for: photo.folderID)
@@ -39,6 +40,26 @@ private struct SinglePhotoInspector: View {
                         .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
                         .shadow(color: Color.black.opacity(0.13), radius: 12, y: 5)
 
+                    HStack {
+                        Spacer()
+                        Button {
+                            showsEnlarged = true
+                        } label: {
+                            Label("放大", systemImage: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(AppTheme.accentStrong)
+                                .padding(.horizontal, 10)
+                                .frame(height: 31)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(AppTheme.accentSoft)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .help("放大查看")
+                    }
+                    .padding(.top, 11)
+
                     VStack(alignment: .leading, spacing: 5) {
                         Text(photo.originalName)
                             .font(.system(size: 14, weight: .bold))
@@ -49,7 +70,7 @@ private struct SinglePhotoInspector: View {
                             .foregroundStyle(AppTheme.textFaint)
                             .lineLimit(1)
                     }
-                    .padding(.top, 14)
+                    .padding(.top, 9)
                     .padding(.bottom, 16)
 
                     Divider().overlay(AppTheme.borderSoft)
@@ -147,6 +168,10 @@ private struct SinglePhotoInspector: View {
             Divider().overlay(AppTheme.borderSoft)
             footer
         }
+        .sheet(isPresented: $showsEnlarged) {
+            EnlargedMediaSheet(photo: photo)
+                .environmentObject(model)
+        }
     }
 
     private var metadataText: String {
@@ -230,6 +255,7 @@ private struct SinglePhotoInspector: View {
 
 private struct MediaPreviewView: View {
     let photo: Photo
+    var fitContent = false
     @EnvironmentObject private var model: PhotoLibraryViewModel
 
     var body: some View {
@@ -246,26 +272,28 @@ private struct MediaPreviewView: View {
         if photo.mediaKind == .livePhoto {
             LivePhotoPreviewView(
                 photo: photo,
-                motionURL: model.motionURL(for: photo)
+                motionURL: model.motionURL(for: photo),
+                fitContent: fitContent
             )
         } else {
-            StaticImagePreview(photo: photo)
+            StaticImagePreview(photo: photo, fitContent: fitContent)
         }
     }
 }
 
 private struct StaticImagePreview: View {
     let photo: Photo
+    var fitContent = false
     @EnvironmentObject private var model: PhotoLibraryViewModel
     @State private var image: NSImage?
 
     var body: some View {
         ZStack {
-            Rectangle().fill(AppTheme.sidebar)
+            Rectangle().fill(fitContent ? Color.black : AppTheme.sidebar)
             if let image {
                 Image(nsImage: image)
                     .resizable()
-                    .scaledToFill()
+                    .scaledToFitOrFill(fitContent)
             } else {
                 ProgressView()
                     .controlSize(.small)
@@ -296,6 +324,7 @@ private struct VideoPlayerView: View {
 private struct LivePhotoPreviewView: View {
     let photo: Photo
     let motionURL: URL?
+    var fitContent = false
     @EnvironmentObject private var model: PhotoLibraryViewModel
     @State private var image: NSImage?
     @State private var player = AVPlayer()
@@ -303,14 +332,14 @@ private struct LivePhotoPreviewView: View {
 
     var body: some View {
         ZStack {
-            Rectangle().fill(AppTheme.sidebar)
+            Rectangle().fill(fitContent ? Color.black : AppTheme.sidebar)
             if isPlayingMotion {
                 PlayerView(player: player)
                     .background(Color.black)
             } else if let image {
                 Image(nsImage: image)
                     .resizable()
-                    .scaledToFill()
+                    .scaledToFitOrFill(fitContent)
             } else {
                 ProgressView()
                     .controlSize(.small)
@@ -357,6 +386,76 @@ private struct LivePhotoPreviewView: View {
         player.replaceCurrentItem(with: AVPlayerItem(url: motionURL))
         isPlayingMotion = true
         player.play()
+    }
+}
+
+private struct EnlargedMediaSheet: View {
+    let photo: Photo
+    @EnvironmentObject private var model: PhotoLibraryViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(photo.originalName)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(kindLabel)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.white.opacity(0.62))
+                }
+                Spacer()
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(
+                            Circle().fill(Color.white.opacity(0.14))
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("关闭放大预览")
+            }
+            .padding(.horizontal, 22)
+            .frame(height: 62)
+            .background(Color.black)
+
+            Divider().overlay(Color.white.opacity(0.14))
+
+            MediaPreviewView(photo: photo, fitContent: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 900, idealWidth: 1120, minHeight: 650, idealHeight: 780)
+        .background(Color.black)
+        .preferredColorScheme(.dark)
+    }
+
+    private var kindLabel: String {
+        switch photo.mediaKind {
+        case .photo:
+            return "照片"
+        case .video:
+            return "视频 · \(model.formattedDuration(photo.duration))"
+        case .livePhoto:
+            return "实况照片 · \(model.formattedDuration(photo.duration))"
+        }
+    }
+}
+
+private extension Image {
+    @ViewBuilder
+    func scaledToFitOrFill(_ fit: Bool) -> some View {
+        if fit {
+            scaledToFit()
+        } else {
+            scaledToFill()
+        }
     }
 }
 
