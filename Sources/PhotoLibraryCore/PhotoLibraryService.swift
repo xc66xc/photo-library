@@ -43,6 +43,103 @@ public actor PhotoLibraryService {
         try database.fetchSnapshot()
     }
 
+    public func scanDuplicates() async throws -> DuplicateScanResult {
+        let scanID = UUID().uuidString
+        let photos = try database.fetchPhotos()
+        var hashesByPhotoID = Dictionary(
+            uniqueKeysWithValues: photos.compactMap { photo in
+                photo.contentHash.map { (photo.id, $0) }
+            }
+        )
+        let missingHashes = photos.filter { $0.contentHash == nil }
+        logger.info(
+            "duplicate scan started scan_id=\(scanID, privacy: .public) photos=\(photos.count) missing_hash=\(missingHashes.count)"
+        )
+
+        var backfilledHashCount = 0
+        var unreadablePhotoCount = 0
+
+        for photo in missingHashes {
+            try Task.checkCancellation()
+            let stillURL = paths.originalsURL.appendingPathComponent(photo.storageName)
+            let motionURL = photo.motionStorageName.map {
+                paths.originalsURL.appendingPathComponent($0)
+            }
+
+            guard fileManager.fileExists(atPath: stillURL.path),
+                  motionURL.map({ fileManager.fileExists(atPath: $0.path) }) ?? true else {
+                unreadablePhotoCount += 1
+                logger.error(
+                    "[error] duplicate scan hash failed scan_id=\(scanID, privacy: .public) photo=\(photo.id.uuidString, privacy: .public) reason=original-missing"
+                )
+                continue
+            }
+
+            let hash: String
+            do {
+                let hashTask = Task.detached(priority: .utility) {
+                    if let motionURL {
+                        return try PhotoHasher.sha256(
+                            livePhotoStill: stillURL,
+                            motion: motionURL
+                        )
+                    }
+                    return try PhotoHasher.sha256(fileAt: stillURL)
+                }
+                hash = try await withTaskCancellationHandler {
+                    try await hashTask.value
+                } onCancel: {
+                    hashTask.cancel()
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                unreadablePhotoCount += 1
+                let message = (error as? LocalizedError)?.errorDescription
+                    ?? String(describing: error)
+                logger.error(
+                    "[error] duplicate scan hash failed scan_id=\(scanID, privacy: .public) photo=\(photo.id.uuidString, privacy: .public) reason=\(message, privacy: .public)"
+                )
+                continue
+            }
+
+            try Task.checkCancellation()
+            do {
+                try database.updateContentHash(photoID: photo.id, hash: hash)
+            } catch {
+                let wrapped = wrapDatabaseError(error)
+                logger.error(
+                    "[error] duplicate scan database update failed scan_id=\(scanID, privacy: .public) photo=\(photo.id.uuidString, privacy: .public) reason=\(wrapped.localizedDescription, privacy: .public)"
+                )
+                throw wrapped
+            }
+            hashesByPhotoID[photo.id] = hash
+            backfilledHashCount += 1
+        }
+
+        var photosByHash: [String: [UUID]] = [:]
+        for photo in photos {
+            guard let contentHash = hashesByPhotoID[photo.id] else { continue }
+            photosByHash[contentHash, default: []].append(photo.id)
+        }
+        let groups = photosByHash
+            .filter { $0.value.count > 1 }
+            .map { DuplicateGroup(contentHash: $0.key, photoIDs: $0.value) }
+            .sorted { lhs, rhs in
+                lhs.contentHash < rhs.contentHash
+            }
+        let result = DuplicateScanResult(
+            groups: groups,
+            checkedPhotoCount: photos.count,
+            backfilledHashCount: backfilledHashCount,
+            unreadablePhotoCount: unreadablePhotoCount
+        )
+        logger.info(
+            "duplicate scan finished scan_id=\(scanID, privacy: .public) photos=\(result.checkedPhotoCount) groups=\(result.groups.count) backfilled=\(result.backfilledHashCount) unreadable=\(result.unreadablePhotoCount)"
+        )
+        return result
+    }
+
     public func importPhotos(
         from sourceURLs: [URL],
         onProgress: (@Sendable (ImportProgress) -> Void)? = nil
