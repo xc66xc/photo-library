@@ -388,7 +388,7 @@ private struct BatchInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("批量操作")
+                Text(model.isMultiSelecting ? "多选媒体" : "批量操作")
                     .font(.system(size: 13, weight: .bold))
                 Spacer()
                 Button {
@@ -410,30 +410,36 @@ private struct BatchInspector: View {
                     Circle()
                         .fill(AppTheme.accentSoft)
                         .frame(width: 66, height: 66)
-                    Image(systemName: "checkmark.circle.fill")
+                    Image(systemName: ids.isEmpty ? "checkmark.circle" : "checkmark.circle.fill")
                         .font(.system(size: 28, weight: .medium))
                         .foregroundStyle(AppTheme.accent)
                 }
-                Text("已选择 \(ids.count) 个媒体项目")
+                Text(ids.isEmpty ? "选择要一起处理的媒体" : "已选择 \(ids.count) 个媒体项目")
                     .font(.system(size: 18, weight: .bold))
-                Text("可以一次为这些项目更换文件夹，或让它们全部回到“未分类”。")
+                Text(
+                    ids.isEmpty
+                        ? "直接点击照片、视频或 Live Photo 卡片即可勾选或取消，不需要按住 Command。"
+                        : "可以一次把它们放入同一个文件夹，或全部移出分类。"
+                )
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSoft)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal, 18)
 
                 VStack(spacing: 8) {
-                    Button("更换文件夹") {
+                    Button("一起放入文件夹") {
                         model.presentMoveSheet(photoIDs: ids)
                     }
                     .buttonStyle(PanelButtonStyle(prominent: true))
                     .frame(maxWidth: .infinity)
+                    .disabled(ids.isEmpty)
 
                     Button("移出分类") {
                         Task { await model.removePhotosFromFolders(ids: ids) }
                     }
                     .buttonStyle(PanelButtonStyle())
                     .frame(maxWidth: .infinity)
+                    .disabled(ids.isEmpty)
 
                     Button("删除所选媒体") {
                         model.presentDeletePhotos(ids: ids)
@@ -441,6 +447,7 @@ private struct BatchInspector: View {
                     .buttonStyle(PanelButtonStyle())
                     .foregroundStyle(AppTheme.danger)
                     .frame(maxWidth: .infinity)
+                    .disabled(ids.isEmpty)
                 }
                 .padding(.top, 10)
                 .padding(.horizontal, 20)
