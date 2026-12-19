@@ -177,6 +177,14 @@ final class PhotoLibraryViewModel: ObservableObject {
         return snapshot.folderPath(for: activeFolderID)
     }
 
+    var hasExpandedFolders: Bool {
+        !expandedFolderIDs.isEmpty
+    }
+
+    var canToggleAllFolders: Bool {
+        snapshot.folders.contains { $0.parentID != nil }
+    }
+
     func bootstrap() async {
         guard let service else {
             isBootstrapping = false
@@ -184,7 +192,12 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
         do {
             snapshot = try await service.bootstrap()
-            expandedFolderIDs = Set(snapshot.folders.filter { $0.parentID == nil }.map(\.id))
+            let parentIDs = Set(snapshot.folders.compactMap(\.parentID))
+            expandedFolderIDs = Set(
+                snapshot.folders
+                    .filter { $0.parentID == nil && parentIDs.contains($0.id) }
+                    .map(\.id)
+            )
         } catch {
             showError(error, title: "无法载入照片库")
         }
@@ -221,14 +234,25 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     func toggleFolderExpansion(_ id: UUID) {
         if expandedFolderIDs.contains(id) {
-            expandedFolderIDs.remove(id)
+            expandedFolderIDs.subtract(
+                snapshot.descendantFolderIDs(of: id).union([id])
+            )
         } else {
             expandedFolderIDs.insert(id)
         }
     }
 
-    func collapseAllFolders() {
-        expandedFolderIDs.removeAll()
+    func toggleAllFolders() {
+        if expandedFolderIDs.isEmpty {
+            let parentIDs = Set(snapshot.folders.compactMap(\.parentID))
+            expandedFolderIDs = Set(
+                snapshot.folders
+                    .filter { $0.parentID == nil && parentIDs.contains($0.id) }
+                    .map(\.id)
+            )
+        } else {
+            expandedFolderIDs.removeAll()
+        }
     }
 
     func isFolderExpanded(_ id: UUID) -> Bool {
@@ -322,15 +346,15 @@ final class PhotoLibraryViewModel: ObservableObject {
         do {
             switch request.mode {
             case .create(let parentID):
-                let folder = try await service.createFolder(name: name, parentID: parentID)
+                _ = try await service.createFolder(name: name, parentID: parentID)
                 if let parentID {
                     expandedFolderIDs.insert(parentID)
                 }
-                expandedFolderIDs.insert(folder.id)
             case .rename(let folder):
                 try await service.renameFolder(id: folder.id, name: name)
             }
             snapshot = try await service.snapshot()
+            pruneExpandedFolders()
             folderEditorRequest = nil
             return true
         } catch {
@@ -359,6 +383,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 self.activeFolderID = nil
             }
             snapshot = try await service.snapshot()
+            pruneExpandedFolders()
             selectedPhotoIDs = selectedPhotoIDs.filter { id in
                 snapshot.photos.contains { $0.id == id }
             }
@@ -746,6 +771,11 @@ final class PhotoLibraryViewModel: ObservableObject {
             storyDraft = ""
             storySaveState = .saved
         }
+    }
+
+    private func pruneExpandedFolders() {
+        let parentIDs = Set(snapshot.folders.compactMap(\.parentID))
+        expandedFolderIDs.formIntersection(parentIDs)
     }
 
     private func showError(_ error: Error, title: String) {

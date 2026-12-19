@@ -36,15 +36,15 @@ struct SidebarView: View {
                     .foregroundStyle(AppTheme.textFaint)
                 Spacer()
                 Button {
-                    model.collapseAllFolders()
+                    model.toggleAllFolders()
                 } label: {
-                    Image(systemName: "chevron.up.2")
+                    Image(systemName: model.hasExpandedFolders ? "chevron.up.2" : "chevron.down.2")
                         .font(.system(size: 10, weight: .bold))
                 }
                 .buttonStyle(QuietIconButtonStyle())
-                .disabled(model.expandedFolderIDs.isEmpty)
-                .help("收起全部一级及子文件夹")
-                .accessibilityLabel("收起全部文件夹")
+                .disabled(!model.canToggleAllFolders)
+                .help(model.hasExpandedFolders ? "收起全部一级及子文件夹" : "展开全部一级文件夹")
+                .accessibilityLabel(model.hasExpandedFolders ? "收起全部文件夹" : "展开全部一级文件夹")
 
                 Button {
                     model.presentCreateRootFolder()
