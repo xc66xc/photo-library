@@ -227,6 +227,10 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
+    func collapseAllFolders() {
+        expandedFolderIDs.removeAll()
+    }
+
     func isFolderExpanded(_ id: UUID) -> Bool {
         expandedFolderIDs.contains(id)
     }
