@@ -10,11 +10,52 @@ struct InspectorView: View {
         Group {
             if let photo = model.singleSelectedPhoto {
                 SinglePhotoInspector(photo: photo)
-            } else {
+            } else if model.isMultiSelecting || !model.selectedPhotoIDs.isEmpty {
                 BatchInspector()
+            } else {
+                EmptyInspector()
             }
         }
         .background(AppTheme.surface)
+    }
+}
+
+private struct EmptyInspector: View {
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("媒体详情")
+                    .font(.system(size: 13, weight: .bold))
+                Spacer()
+            }
+            .padding(.leading, 20)
+            .padding(.trailing, 12)
+            .frame(height: 54)
+
+            Divider().overlay(AppTheme.borderSoft)
+
+            VStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(AppTheme.accentSoft)
+                        .frame(width: 72, height: 72)
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 27, weight: .medium))
+                        .foregroundStyle(AppTheme.accent)
+                }
+                Text("选择一项查看详情")
+                    .font(.system(size: 17, weight: .bold))
+                Text("点击照片、视频或 Live Photo，这里会显示预览、分类位置和故事。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textSoft)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(2)
+                    .padding(.horizontal, 26)
+            }
+            .padding(.top, 68)
+
+            Spacer()
+        }
     }
 }
 
