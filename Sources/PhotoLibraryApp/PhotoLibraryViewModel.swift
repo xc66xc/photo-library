@@ -166,8 +166,6 @@ final class PhotoLibraryViewModel: ObservableObject {
         return snapshot.photos.first { $0.id == id }
     }
 
-    var isInspectorVisible: Bool { isMultiSelecting || !selectedPhotoIDs.isEmpty }
-
     var activeFolder: PhotoFolder? {
         guard let activeFolderID else { return nil }
         return snapshot.folders.first { $0.id == activeFolderID }

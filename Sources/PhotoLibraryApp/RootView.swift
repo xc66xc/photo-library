@@ -14,12 +14,9 @@ struct RootView: View {
                 LibraryContentView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if model.isInspectorVisible {
-                    Divider()
-                    InspectorView()
-                        .frame(width: 330)
-                        .transition(.move(edge: .trailing).combined(with: .opacity))
-                }
+                Divider()
+                InspectorView()
+                    .frame(width: 330)
             }
             .background(AppTheme.canvas)
 
@@ -45,9 +42,8 @@ struct RootView: View {
                 )
             }
         }
-        .frame(minWidth: 1024, minHeight: 700)
+        .frame(minWidth: 1100, minHeight: 700)
         .background(AppTheme.canvas)
-        .animation(.easeInOut(duration: 0.16), value: model.isInspectorVisible)
         .task {
             await model.bootstrap()
         }
