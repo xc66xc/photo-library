@@ -640,6 +640,62 @@ private func testExistingLibraryBackfillsContentHashes() async throws {
     try expect(snapshot.photos[0].contentHash == originalHash, "导入流程应补算既有原件的摘要")
 }
 
+private func testDuplicateScanFindsExistingDuplicatesAndBackfillsHashes() async throws {
+    let harness = try await makeHarness()
+    defer { try? FileManager.default.removeItem(at: harness.root) }
+    let first = try makeJPEG(named: "甲.jpg", color: (0.8, 0.2, 0.2), in: harness.sources)
+    let second = try makeJPEG(named: "乙.jpg", color: (0.2, 0.8, 0.2), in: harness.sources)
+    let third = try makeJPEG(named: "丙.jpg", color: (0.2, 0.2, 0.8), in: harness.sources)
+    let imported = await harness.service.importPhotos(from: [first, second, third]).imported
+    try expect(imported.count == 3, "应导入 3 张测试图片")
+    let byName = Dictionary(uniqueKeysWithValues: imported.map { ($0.originalName, $0) })
+    let firstPhoto = try byName["甲.jpg"].unwrap("缺少甲图片")
+    let secondPhoto = try byName["乙.jpg"].unwrap("缺少乙图片")
+    let thirdPhoto = try byName["丙.jpg"].unwrap("缺少丙图片")
+
+    _ = try sqliteOutput(
+        databasePath: harness.paths.databaseURL.path,
+        sql: """
+        UPDATE photos
+        SET content_hash = (SELECT content_hash FROM photos WHERE id = '\(firstPhoto.id.uuidString)')
+        WHERE id = '\(secondPhoto.id.uuidString)';
+        UPDATE photos SET content_hash = NULL WHERE id = '\(thirdPhoto.id.uuidString)';
+        """
+    )
+
+    let reopened = try PhotoLibraryService(rootURL: harness.paths.rootURL)
+    _ = try await reopened.bootstrap()
+    let firstScan = try await reopened.scanDuplicates()
+    try expect(firstScan.groups.count == 1, "后台扫描应识别 1 组重复媒体")
+    try expect(
+        Set(firstScan.groups[0].photoIDs) == Set([firstPhoto.id, secondPhoto.id]),
+        "重复组应包含摘要相同的两张图片"
+    )
+    try expect(firstScan.checkedPhotoCount == 3, "扫描应检查全部 3 项媒体")
+    try expect(firstScan.backfilledHashCount == 1, "扫描应为缺失摘要的旧媒体补算 1 项")
+    try expect(firstScan.unreadablePhotoCount == 0, "原件完整时不应记录无法读取")
+    let snapshot = try await reopened.snapshot()
+    try expect(
+        snapshot.photos.allSatisfy { $0.contentHash != nil },
+        "扫描后所有可读媒体都应有内容摘要"
+    )
+
+    let secondScan = try await reopened.scanDuplicates()
+    try expect(secondScan.groups.count == 1, "重复扫描结果应保持幂等")
+    try expect(secondScan.backfilledHashCount == 0, "摘要齐全后再次扫描不应重复补算")
+
+    _ = try sqliteOutput(
+        databasePath: harness.paths.databaseURL.path,
+        sql: "UPDATE photos SET content_hash = NULL WHERE id = '\(thirdPhoto.id.uuidString)';"
+    )
+    let thirdOriginal = harness.paths.originalsURL.appendingPathComponent(thirdPhoto.storageName)
+    try FileManager.default.removeItem(at: thirdOriginal)
+    let thirdScan = try await reopened.scanDuplicates()
+    try expect(thirdScan.groups.count == 1, "单项原件缺失不应阻止其他重复组被识别")
+    try expect(thirdScan.unreadablePhotoCount == 1, "缺失原件的项目应计入无法读取")
+    try expect(thirdScan.backfilledHashCount == 0, "缺失原件不应生成虚假摘要")
+}
+
 private func testMissingOriginalDoesNotBlockReimport() async throws {
     let harness = try await makeHarness()
     defer { try? FileManager.default.removeItem(at: harness.root) }
@@ -680,6 +736,7 @@ private struct PhotoLibraryTestRunner {
             ("递归文件夹导入", testRecursiveFolderImportSkipsHiddenAndUnsupportedFiles),
             ("精确内容重复检查", testExactDuplicateContentIsSkipped),
             ("既有媒体补算内容摘要", testExistingLibraryBackfillsContentHashes),
+            ("后台扫描识别重复并补算摘要", testDuplicateScanFindsExistingDuplicatesAndBackfillsHashes),
             ("原件缺失不阻止重新导入", testMissingOriginalDoesNotBlockReimport)
         ]
 

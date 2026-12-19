@@ -182,6 +182,48 @@ public struct ImportProgress: Sendable {
     }
 }
 
+public struct DuplicateGroup: Identifiable, Hashable, Sendable {
+    public let contentHash: String
+    public let photoIDs: [UUID]
+
+    public var id: String { contentHash }
+
+    public init(contentHash: String, photoIDs: [UUID]) {
+        self.contentHash = contentHash
+        self.photoIDs = photoIDs
+    }
+}
+
+public struct DuplicateScanResult: Sendable {
+    public let groups: [DuplicateGroup]
+    public let checkedPhotoCount: Int
+    public let backfilledHashCount: Int
+    public let unreadablePhotoCount: Int
+    public let completedAt: Date
+
+    public var duplicatePhotoIDs: Set<UUID> {
+        Set(groups.flatMap(\.photoIDs))
+    }
+
+    public var duplicatePhotoCount: Int {
+        duplicatePhotoIDs.count
+    }
+
+    public init(
+        groups: [DuplicateGroup],
+        checkedPhotoCount: Int,
+        backfilledHashCount: Int,
+        unreadablePhotoCount: Int,
+        completedAt: Date = Date()
+    ) {
+        self.groups = groups
+        self.checkedPhotoCount = checkedPhotoCount
+        self.backfilledHashCount = backfilledHashCount
+        self.unreadablePhotoCount = unreadablePhotoCount
+        self.completedAt = completedAt
+    }
+}
+
 public struct FolderDeletionResult: Sendable {
     public let removedFolderCount: Int
     public let unclassifiedPhotoCount: Int

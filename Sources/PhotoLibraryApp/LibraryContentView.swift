@@ -92,16 +92,22 @@ struct LibraryContentView: View {
                     filterButton(.all, count: model.totalPhotoCount)
                     filterButton(.classified, count: model.classifiedCount)
                     filterButton(.unclassified, count: model.unclassifiedCount)
+                    if model.duplicateCount > 0 {
+                        filterButton(.duplicates, count: model.duplicateCount)
+                    }
                 }
                 .padding(3)
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(AppTheme.sidebar)
                 )
+                .fixedSize(horizontal: true, vertical: false)
 
                 Spacer()
 
                 HStack(spacing: 10) {
+                    duplicateScanButton
+
                     Button {
                         model.toggleMultiSelectMode()
                     } label: {
@@ -132,9 +138,13 @@ struct LibraryContentView: View {
                     .buttonStyle(.plain)
                     .help(model.isMultiSelecting ? "退出多选" : "进入多选，可直接点击多个项目")
 
-                    Text("按导入时间 · 最新在前")
-                        .font(.system(size: 11))
-                        .foregroundStyle(AppTheme.textSoft)
+                    ViewThatFits(in: .horizontal) {
+                        Text("按导入时间 · 最新在前")
+                        Text("最新在前")
+                    }
+                    .font(.system(size: 11))
+                    .foregroundStyle(AppTheme.textSoft)
+                    .help("按导入时间 · 最新在前")
                 }
             }
         }
@@ -144,9 +154,44 @@ struct LibraryContentView: View {
         .background(AppTheme.surface.opacity(0.78))
     }
 
+    private var duplicateScanButton: some View {
+        Button {
+            model.startManualDuplicateScan()
+        } label: {
+            HStack(spacing: 5) {
+                if model.isDuplicateScanning {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.8)
+                        .frame(width: 12, height: 12)
+                } else {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                Text(model.isDuplicateScanning ? "查重中" : "查重")
+            }
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(AppTheme.textSoft)
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(AppTheme.surface)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(AppTheme.border, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(model.isDuplicateScanning || model.isImporting || model.isExporting)
+        .opacity(model.isDuplicateScanning || model.isImporting || model.isExporting ? 0.62 : 1)
+        .help(model.duplicateScanHelpText)
+    }
+
     private func filterButton(_ filter: PhotoFilter, count: Int) -> some View {
         Button {
-            model.filter = filter
+            model.setFilter(filter)
         } label: {
             HStack(spacing: 5) {
                 Text(filter.title)
@@ -178,7 +223,8 @@ struct LibraryContentView: View {
                         photo: photo,
                         path: model.folderPath(for: photo.folderID),
                         isSelected: model.selectedPhotoIDs.contains(photo.id),
-                        isMultiSelecting: model.isMultiSelecting
+                        isMultiSelecting: model.isMultiSelecting,
+                        isDuplicate: model.duplicatePhotoIDs.contains(photo.id)
                     )
                     .environmentObject(model)
                 }
@@ -196,6 +242,7 @@ private struct PhotoCardView: View {
     let path: String?
     let isSelected: Bool
     let isMultiSelecting: Bool
+    let isDuplicate: Bool
     @EnvironmentObject private var model: PhotoLibraryViewModel
     @State private var image: NSImage?
 
@@ -264,6 +311,20 @@ private struct PhotoCardView: View {
                         .background(
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(Color.black.opacity(0.58))
+                        )
+                        .padding(9)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if isDuplicate {
+                    Text("重复")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .frame(height: 22)
+                        .background(
+                            Capsule(style: .continuous)
+                                .fill(AppTheme.danger)
                         )
                         .padding(9)
                 }
@@ -345,7 +406,9 @@ private struct PhotoCardView: View {
             }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(kindLabel)，\(photo.originalName)，\(path ?? "未分类")")
+        .accessibilityLabel(
+            "\(kindLabel)，\(photo.originalName)，\(path ?? "未分类")\(isDuplicate ? "，重复" : "")"
+        )
     }
 
     private var placeholderSymbol: String {
@@ -425,19 +488,34 @@ private struct EmptyFolderView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: "folder")
-                .font(.system(size: 38, weight: .light))
-                .foregroundStyle(AppTheme.textFaint)
-            Text(model.activeFolderID == nil ? "当前筛选下没有媒体" : "这个文件夹还是空的")
-                .font(.system(size: 17, weight: .semibold))
-            Text(model.activeFolderID == nil ? "切换上方筛选查看其他媒体。" : "在“所有媒体”中选择项目，然后使用“更换文件夹”移动到这里。")
-                .font(.system(size: 12))
-                .foregroundStyle(AppTheme.textSoft)
-            if model.activeFolderID == nil, model.filter != .all {
+            if model.filter == .duplicates {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 38, weight: .light))
+                    .foregroundStyle(AppTheme.accent)
+                Text("当前没有重复媒体")
+                    .font(.system(size: 17, weight: .semibold))
+                Text("删除或整理重复项后，这里会自动清空。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textSoft)
                 Button("查看全部媒体") {
-                    model.filter = .all
+                    model.setFilter(.all)
                 }
                 .buttonStyle(PanelButtonStyle())
+            } else {
+                Image(systemName: "folder")
+                    .font(.system(size: 38, weight: .light))
+                    .foregroundStyle(AppTheme.textFaint)
+                Text(model.activeFolderID == nil ? "当前筛选下没有媒体" : "这个文件夹还是空的")
+                    .font(.system(size: 17, weight: .semibold))
+                Text(model.activeFolderID == nil ? "切换上方筛选查看其他媒体。" : "在“所有媒体”中选择项目，然后使用“更换文件夹”移动到这里。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textSoft)
+                if model.activeFolderID == nil, model.filter != .all {
+                    Button("查看全部媒体") {
+                        model.setFilter(.all)
+                    }
+                    .buttonStyle(PanelButtonStyle())
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

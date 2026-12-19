@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import OSLog
 import PhotoLibraryCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -8,6 +9,7 @@ enum PhotoFilter: String, CaseIterable, Identifiable {
     case all
     case classified
     case unclassified
+    case duplicates
 
     var id: String { rawValue }
 
@@ -16,6 +18,7 @@ enum PhotoFilter: String, CaseIterable, Identifiable {
         case .all: return "全部"
         case .classified: return "已分类"
         case .unclassified: return "未分类"
+        case .duplicates: return "重复"
         }
     }
 }
@@ -94,6 +97,10 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published private(set) var isExporting = false
     @Published private(set) var importProgress: ImportProgress?
     @Published private(set) var storySaveState: StorySaveState = .saved
+    @Published private(set) var isDuplicateScanning = false
+    @Published private(set) var duplicateGroups: [DuplicateGroup] = []
+    @Published private(set) var duplicatePhotoIDs = Set<UUID>()
+    @Published private(set) var lastDuplicateScanAt: Date?
     @Published var selectedPhotoIDs = Set<UUID>()
     @Published var isMultiSelecting = false
     @Published var activeFolderID: UUID?
@@ -110,6 +117,12 @@ final class PhotoLibraryViewModel: ObservableObject {
     let paths: PhotoLibraryPaths
 
     private let service: PhotoLibraryService?
+    private let logger = Logger(
+        subsystem: "local.xc66xc.photo-library",
+        category: "DuplicateScan"
+    )
+    private let duplicateScanInitialDelayNanoseconds: UInt64 = 10_000_000_000
+    private let duplicateScanIntervalNanoseconds: UInt64 = 30 * 60 * 1_000_000_000
     private let thumbnailCache = NSCache<NSString, NSImage>()
     private let previewCache = NSCache<NSString, NSImage>()
     private var selectionAnchorID: UUID?
@@ -118,6 +131,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     private var storySaveTasks: [UUID: Task<Void, Never>] = [:]
     private var importTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
+    private var duplicateMonitorTask: Task<Void, Never>?
 
     init(rootURL: URL = PhotoLibraryPaths.defaultRootURL) {
         paths = PhotoLibraryPaths(rootURL: rootURL)
@@ -138,7 +152,13 @@ final class PhotoLibraryViewModel: ObservableObject {
     var totalPhotoCount: Int { snapshot.photos.count }
     var classifiedCount: Int { snapshot.photos.filter { $0.folderID != nil }.count }
     var unclassifiedCount: Int { totalPhotoCount - classifiedCount }
+    var duplicateCount: Int { duplicatePhotoIDs.count }
     var totalOriginalBytes: Int64 { snapshot.photos.reduce(0) { $0 + $1.fileSize } }
+    var duplicateScanHelpText: String {
+        let action = "立即检查内容完全相同的重复媒体；后台每 30 分钟自动检查"
+        guard let lastDuplicateScanAt else { return action }
+        return "上次检查：\(formattedDate(lastDuplicateScanAt))。\(action)"
+    }
 
     var visiblePhotos: [Photo] {
         var result = snapshot.photos
@@ -152,6 +172,8 @@ final class PhotoLibraryViewModel: ObservableObject {
             return result.filter { $0.folderID != nil }
         case .unclassified:
             return result.filter { $0.folderID == nil }
+        case .duplicates:
+            return result.filter { duplicatePhotoIDs.contains($0.id) }
         }
     }
 
@@ -191,18 +213,38 @@ final class PhotoLibraryViewModel: ObservableObject {
             isBootstrapping = false
             return
         }
+        var didBootstrap = false
         do {
             snapshot = try await service.bootstrap()
+            refreshDuplicateMatchesFromSnapshot()
             let parentIDs = Set(snapshot.folders.compactMap(\.parentID))
             expandedFolderIDs = Set(
                 snapshot.folders
                     .filter { $0.parentID == nil && parentIDs.contains($0.id) }
                     .map(\.id)
             )
+            didBootstrap = true
         } catch {
             showError(error, title: "无法载入照片库")
         }
         isBootstrapping = false
+        if didBootstrap {
+            scheduleDuplicateMonitorIfNeeded()
+        }
+    }
+
+    func startManualDuplicateScan() {
+        guard !isDuplicateScanning, !isImporting, !isExporting else { return }
+        Task { [weak self] in
+            await self?.performDuplicateScan(showCompletionAlert: true)
+        }
+    }
+
+    func setFilter(_ newFilter: PhotoFilter) {
+        if newFilter == .duplicates {
+            activeFolderID = nil
+        }
+        filter = newFilter
     }
 
     func childFolders(of parentID: UUID?) -> [PhotoFolder] {
@@ -366,6 +408,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 try await service.renameFolder(id: folder.id, name: name)
             }
             snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
             pruneExpandedFolders()
             folderEditorRequest = nil
             return true
@@ -395,6 +438,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 self.activeFolderID = nil
             }
             snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
             pruneExpandedFolders()
             selectedPhotoIDs = selectedPhotoIDs.filter { id in
                 snapshot.photos.contains { $0.id == id }
@@ -427,6 +471,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         do {
             try await service.movePhotos(ids: ids, to: folderID)
             snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
             if isMultiSelecting || ids.count > 1 {
                 isMultiSelecting = false
                 selectedPhotoIDs.removeAll()
@@ -447,6 +492,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         do {
             try await service.removePhotosFromFolders(ids: ids)
             snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
         } catch {
             showError(error, title: "无法移出分类")
         }
@@ -469,6 +515,7 @@ final class PhotoLibraryViewModel: ObservableObject {
                 failedStoryIDs.remove(id)
             }
             snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
             selectedPhotoIDs.subtract(request.photoIDs)
             selectionAnchorID = selectedPhotoIDs.first
             deletePhotosRequest = nil
@@ -610,6 +657,124 @@ final class PhotoLibraryViewModel: ObservableObject {
         return String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
     }
 
+    private func scheduleDuplicateMonitorIfNeeded() {
+        guard duplicateMonitorTask == nil else { return }
+        scheduleNextDuplicateScan(after: duplicateScanInitialDelayNanoseconds)
+    }
+
+    private func scheduleNextDuplicateScan(after delayNanoseconds: UInt64) {
+        duplicateMonitorTask = Task { [weak self] in
+            do {
+                try await Task.sleep(nanoseconds: delayNanoseconds)
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            await self.performDuplicateScan(showCompletionAlert: false)
+            guard !Task.isCancelled else { return }
+            self.scheduleNextDuplicateScan(after: self.duplicateScanIntervalNanoseconds)
+        }
+    }
+
+    private func performDuplicateScan(showCompletionAlert: Bool) async {
+        guard !isDuplicateScanning, let service else { return }
+        if !showCompletionAlert && (isImporting || isExporting) {
+            return
+        }
+        isDuplicateScanning = true
+        defer { isDuplicateScanning = false }
+
+        do {
+            let result = try await service.scanDuplicates()
+            try Task.checkCancellation()
+            if result.backfilledHashCount > 0 {
+                let refreshed = try await service.snapshot()
+                mergeSnapshotPreservingPendingStories(refreshed)
+            }
+            applyDuplicateScanResult(result)
+            lastDuplicateScanAt = result.completedAt
+            if showCompletionAlert {
+                alert = duplicateScanAlert(for: result)
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            logger.error(
+                "[error] duplicate scan failed reason=\(error.localizedDescription, privacy: .public)"
+            )
+            if showCompletionAlert {
+                showError(error, title: "查重失败")
+            }
+        }
+    }
+
+    private func mergeSnapshotPreservingPendingStories(_ refreshed: LibrarySnapshot) {
+        var merged = refreshed
+        let existingPhotosByID = Dictionary(
+            uniqueKeysWithValues: snapshot.photos.map { ($0.id, $0) }
+        )
+        for index in merged.photos.indices {
+            let photoID = merged.photos[index].id
+            if let pendingStory = pendingStories[photoID] {
+                merged.photos[index].story = pendingStory
+            } else if let existingPhoto = existingPhotosByID[photoID] {
+                merged.photos[index].story = existingPhoto.story
+            }
+        }
+        snapshot = merged
+    }
+
+    private func applyDuplicateScanResult(_ result: DuplicateScanResult) {
+        let existingIDs = Set(snapshot.photos.map(\.id))
+        duplicateGroups = result.groups.compactMap { group in
+            let photoIDs = group.photoIDs.filter { existingIDs.contains($0) }
+            guard photoIDs.count > 1 else { return nil }
+            return DuplicateGroup(contentHash: group.contentHash, photoIDs: photoIDs)
+        }
+        duplicatePhotoIDs = Set(duplicateGroups.flatMap(\.photoIDs))
+        if duplicatePhotoIDs.isEmpty && filter == .duplicates {
+            filter = .all
+        }
+    }
+
+    private func refreshDuplicateMatchesFromSnapshot() {
+        var photosByHash: [String: [UUID]] = [:]
+        for photo in snapshot.photos {
+            guard let contentHash = photo.contentHash else { continue }
+            photosByHash[contentHash, default: []].append(photo.id)
+        }
+        duplicateGroups = photosByHash
+            .filter { $0.value.count > 1 }
+            .map { DuplicateGroup(contentHash: $0.key, photoIDs: $0.value) }
+            .sorted { $0.contentHash < $1.contentHash }
+        duplicatePhotoIDs = Set(duplicateGroups.flatMap(\.photoIDs))
+        if duplicatePhotoIDs.isEmpty && filter == .duplicates {
+            filter = .all
+        }
+    }
+
+    private func duplicateScanAlert(for result: DuplicateScanResult) -> AppAlert {
+        var lines: [String]
+        let title: String
+        if duplicateGroups.isEmpty {
+            title = "查重完成"
+            lines = ["未发现内容完全相同的重复媒体。"]
+        } else {
+            title = "发现重复媒体"
+            lines = [
+                "发现 \(duplicateGroups.count) 组重复媒体，共 \(duplicatePhotoIDs.count) 项。",
+                "已在卡片上标记“重复”，可点击筛选栏“重复”查看。不会自动删除任何媒体。"
+            ]
+        }
+        if result.backfilledHashCount > 0 {
+            lines.append("本次为 \(result.backfilledHashCount) 项旧媒体补算了内容摘要。")
+        }
+        if result.unreadablePhotoCount > 0 {
+            lines.append("另有 \(result.unreadablePhotoCount) 项原件无法读取，未参与检查。")
+        }
+        return AppAlert(title: title, message: lines.joined(separator: "\n"))
+    }
+
     private func importPhotos(from urls: [URL]) async {
         guard let service, !isImporting else { return }
         await flushPendingStory()
@@ -627,6 +792,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         let wasCancelled = Task.isCancelled
         do {
             snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
         } catch {
             showError(error, title: "无法刷新照片库")
         }
@@ -694,6 +860,7 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
             let wasCancelled = Task.isCancelled
             snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
             isImporting = false
             importProgress = nil
             importTask = nil
@@ -742,6 +909,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         do {
             let result = try await service.export(mode: mode, to: destination)
             snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
             isExporting = false
             exportTask = nil
             alert = AppAlert(
