@@ -72,11 +72,22 @@ struct RootView: View {
                 .environmentObject(model)
         }
         .alert(item: $model.alert) { alert in
-            Alert(
-                title: Text(alert.title),
-                message: Text(alert.message),
-                dismissButton: .default(Text("好"))
-            )
+            if alert.opensPhotoSettings {
+                Alert(
+                    title: Text(alert.title),
+                    message: Text(alert.message),
+                    primaryButton: .default(Text("打开系统设置")) {
+                        model.openPhotoPrivacySettings()
+                    },
+                    secondaryButton: .cancel(Text("好"))
+                )
+            } else {
+                Alert(
+                    title: Text(alert.title),
+                    message: Text(alert.message),
+                    dismissButton: .default(Text("好"))
+                )
+            }
         }
     }
 }

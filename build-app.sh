@@ -34,6 +34,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>13.0</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSPhotoLibraryUsageDescription</key><string>用于把你授权的 Apple 照片图库中的照片、视频和 Live Photo 原件导入本地媒体库。</string>
 <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Carl Wang. MIT License.</string>
 </dict></plist>
 PLIST

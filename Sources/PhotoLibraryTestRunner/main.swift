@@ -209,6 +209,24 @@ private func unzipEntries(_ archiveURL: URL) throws -> [String] {
     return names
 }
 
+private func sqliteOutput(databasePath: String, sql: String) throws -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+    process.arguments = [databasePath, sql]
+    let output = Pipe()
+    process.standardOutput = output
+    process.standardError = Pipe()
+    try process.run()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+        throw TestFailure("sqlite3 校验失败")
+    }
+    return String(
+        decoding: output.fileHandleForReading.readDataToEndOfFile(),
+        as: UTF8.self
+    )
+}
+
 private func findEndOfCentralDirectory(in data: Data) -> Int? {
     guard data.count >= 22 else { return nil }
     for offset in stride(from: data.count - 22, through: 0, by: -1)
@@ -515,6 +533,16 @@ private func testVersionOneDatabaseMigratesToMediaSchema() async throws {
     try expect(snapshot.photos[0].mediaKind == .photo, "旧照片应默认迁移为普通照片")
     try expect(snapshot.photos[0].story == "旧照片", "旧照片故事应保留")
     try expect(snapshot.photos[0].motionStorageName == nil, "旧照片不应有配对视频")
+    try expect(snapshot.photos[0].sourceIdentifier == nil, "旧照片不应有 Apple 来源标识")
+    let schemaState = try sqliteOutput(
+        databasePath: paths.databaseURL.path,
+        sql: "PRAGMA user_version; SELECT name FROM sqlite_master WHERE type='index' AND name='idx_photos_source_identifier';"
+    )
+    try expect(schemaState.contains("3"), "数据库应迁移到 schema v3")
+    try expect(
+        schemaState.contains("idx_photos_source_identifier"),
+        "应创建 Apple 来源标识唯一索引"
+    )
 }
 
 private func testRecursiveFolderImportSkipsHiddenAndUnsupportedFiles() async throws {

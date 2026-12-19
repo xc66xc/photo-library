@@ -30,6 +30,7 @@ struct AppAlert: Identifiable {
     let id = UUID()
     let title: String
     let message: String
+    var opensPhotoSettings = false
 }
 
 struct FolderEditorRequest: Identifiable {
@@ -463,6 +464,13 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
+    func startApplePhotosImport() {
+        guard !isImporting, !isExporting else { return }
+        importTask = Task { [weak self] in
+            await self?.importFromApplePhotos()
+        }
+    }
+
     func cancelImport() {
         importTask?.cancel()
     }
@@ -494,6 +502,14 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     func openLibraryFolder() {
         NSWorkspace.shared.activateFileViewerSelecting([paths.rootURL])
+    }
+
+    func openPhotoPrivacySettings() {
+        if let url = URL(
+            string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos"
+        ) {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     func thumbnail(for photo: Photo) async -> NSImage? {
@@ -604,6 +620,65 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
+    private func importFromApplePhotos() async {
+        guard let service, !isImporting else { return }
+        await flushPendingStory()
+        isImporting = true
+        importProgress = ImportProgress(
+            completed: 0,
+            total: 0,
+            currentFileName: "正在请求 Apple 照片图库访问权限…"
+        )
+
+        do {
+            let result = try await service.importFromApplePhotos { [weak self] progress in
+                Task { @MainActor in
+                    self?.importProgress = progress
+                }
+            }
+            let wasCancelled = Task.isCancelled
+            snapshot = try await service.snapshot()
+            isImporting = false
+            importProgress = nil
+            importTask = nil
+
+            if wasCancelled {
+                alert = AppAlert(
+                    title: "已取消从 Apple 照片导入",
+                    message: "取消前已新增 \(result.imported.count) 项，跳过已导入 \(result.skippedCount) 项。\(limitedAccessNotice(result))",
+                    opensPhotoSettings: result.limitedPhotoAccess
+                )
+                return
+            }
+
+            if result.failures.isEmpty {
+                alert = AppAlert(
+                    title: "Apple 照片导入完成",
+                    message: (result.imported.isEmpty
+                        ? "没有新增项目；已跳过 \(result.skippedCount) 项此前导入过的内容。"
+                        : "新增 \(result.imported.count) 项，跳过已导入 \(result.skippedCount) 项。")
+                        + limitedAccessNotice(result),
+                    opensPhotoSettings: result.limitedPhotoAccess
+                )
+            } else {
+                let details = result.failures.prefix(5)
+                    .map { "• \($0.fileName)：\($0.message)" }
+                    .joined(separator: "\n")
+                let remaining = max(0, result.failures.count - 5)
+                alert = AppAlert(
+                    title: "部分 Apple 照片未导入",
+                    message: "新增 \(result.imported.count) 项，跳过 \(result.skippedCount) 项，失败 \(result.failures.count) 项。\n\(details)\(remaining > 0 ? "\n另有 \(remaining) 项失败。" : "")\(limitedAccessNotice(result))",
+                    opensPhotoSettings: result.limitedPhotoAccess
+                )
+            }
+        } catch {
+            isImporting = false
+            importProgress = nil
+            importTask = nil
+            showError(error, title: "无法从 Apple 照片导入")
+        }
+    }
+
     private func export(mode: ExportMode, to destination: URL) async {
         guard let service, !isExporting else { return }
         await flushPendingStory()
@@ -675,5 +750,10 @@ final class PhotoLibraryViewModel: ObservableObject {
             message: (error as? LocalizedError)?.errorDescription
                 ?? "操作未完成，请稍后重试。"
         )
+    }
+
+    private func limitedAccessNotice(_ result: ImportResult) -> String {
+        guard result.limitedPhotoAccess else { return "" }
+        return "\n\n当前仅获得部分照片访问权限，只处理了已授权项目。可在“系统设置 → 隐私与安全性 → 照片”中调整访问范围。"
     }
 }

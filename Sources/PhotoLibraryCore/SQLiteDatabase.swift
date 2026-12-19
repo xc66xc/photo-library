@@ -87,7 +87,8 @@ final class SQLiteDatabase {
                 media_kind TEXT NOT NULL DEFAULT 'photo',
                 motion_storage_name TEXT,
                 motion_original_name TEXT,
-                duration REAL
+                duration REAL,
+                source_identifier TEXT
             );
             """
         )
@@ -99,6 +100,7 @@ final class SQLiteDatabase {
         try ensureColumn(table: "photos", column: "motion_storage_name", definition: "TEXT")
         try ensureColumn(table: "photos", column: "motion_original_name", definition: "TEXT")
         try ensureColumn(table: "photos", column: "duration", definition: "REAL")
+        try ensureColumn(table: "photos", column: "source_identifier", definition: "TEXT")
         try execute(
             """
             CREATE INDEX IF NOT EXISTS idx_photos_folder_imported
@@ -111,7 +113,14 @@ final class SQLiteDatabase {
             ON photos(imported_at DESC, id DESC);
             """
         )
-        try execute("PRAGMA user_version = 2;")
+        try execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_photos_source_identifier
+            ON photos(source_identifier)
+            WHERE source_identifier IS NOT NULL;
+            """
+        )
+        try execute("PRAGMA user_version = 3;")
     }
 
     func execute(_ sql: String) throws {
@@ -202,7 +211,8 @@ final class SQLiteDatabase {
             """
             SELECT id, folder_id, original_name, storage_name, thumbnail_name,
                    story, imported_at, captured_at, width, height, file_size,
-                   media_kind, motion_storage_name, motion_original_name, duration
+                   media_kind, motion_storage_name, motion_original_name, duration,
+                   source_identifier
             FROM photos
             ORDER BY imported_at DESC, id DESC;
             """
@@ -232,7 +242,8 @@ final class SQLiteDatabase {
                     mediaKind: MediaKind(rawValue: statement.optionalText(11) ?? "") ?? .photo,
                     motionStorageName: statement.optionalText(12),
                     motionOriginalName: statement.optionalText(13),
-                    duration: statement.optionalDouble(14)
+                    duration: statement.optionalDouble(14),
+                    sourceIdentifier: statement.optionalText(15)
                 )
             )
         }
@@ -245,8 +256,9 @@ final class SQLiteDatabase {
             INSERT INTO photos (
                 id, folder_id, original_name, storage_name, thumbnail_name,
                 story, imported_at, captured_at, width, height, file_size,
-                media_kind, motion_storage_name, motion_original_name, duration
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                media_kind, motion_storage_name, motion_original_name, duration,
+                source_identifier
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         )
         try statement.bind(0, photo.id.uuidString)
@@ -264,7 +276,21 @@ final class SQLiteDatabase {
         try statement.bindOptional(12, photo.motionStorageName)
         try statement.bindOptional(13, photo.motionOriginalName)
         try statement.bindOptional(14, photo.duration)
+        try statement.bindOptional(15, photo.sourceIdentifier)
         try statement.stepToCompletion()
+    }
+
+    func fetchSourceIdentifiers() throws -> Set<String> {
+        let statement = try prepare(
+            "SELECT source_identifier FROM photos WHERE source_identifier IS NOT NULL;"
+        )
+        var identifiers = Set<String>()
+        while try statement.step() {
+            if let value = statement.optionalText(0) {
+                identifiers.insert(value)
+            }
+        }
+        return identifiers
     }
 
     func insertFolder(_ folder: PhotoFolder) throws {

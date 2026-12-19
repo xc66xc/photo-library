@@ -1,5 +1,6 @@
 import Foundation
 import OSLog
+@preconcurrency import Photos
 import UniformTypeIdentifiers
 
 private enum ImportGroup {
@@ -283,6 +284,293 @@ public actor PhotoLibraryService {
         }
     }
 
+    public func importFromApplePhotos(
+        onProgress: (@Sendable (ImportProgress) -> Void)? = nil
+    ) async throws -> ImportResult {
+        let limitedAccess = try await requestPhotoLibraryAccess()
+
+        let options = PHFetchOptions()
+        options.predicate = NSPredicate(
+            format: "mediaType == %d OR mediaType == %d",
+            PHAssetMediaType.image.rawValue,
+            PHAssetMediaType.video.rawValue
+        )
+        let assets = PHAsset.fetchAssets(with: options)
+        let existingIdentifiers: Set<String>
+        do {
+            existingIdentifiers = try database.fetchSourceIdentifiers()
+        } catch {
+            throw wrapDatabaseError(error)
+        }
+
+        var imported: [Photo] = []
+        var failures: [ImportFailure] = []
+        var skippedCount = 0
+        var knownIdentifiers = existingIdentifiers
+
+        for index in 0..<assets.count {
+            if Task.isCancelled {
+                break
+            }
+            let asset = assets.object(at: index)
+            let resources = PHAssetResource.assetResources(for: asset)
+            let displayName = resources.first?.originalFilename ?? "Apple 照片 \(index + 1)"
+            onProgress?(
+                ImportProgress(
+                    completed: index,
+                    total: assets.count,
+                    currentFileName: displayName
+                )
+            )
+
+            if knownIdentifiers.contains(asset.localIdentifier) {
+                skippedCount += 1
+                continue
+            }
+
+            do {
+                let photo = try await importAppleAsset(
+                    asset,
+                    resources: resources,
+                    displayName: displayName
+                )
+                imported.append(photo)
+                knownIdentifiers.insert(asset.localIdentifier)
+            } catch is CancellationError {
+                break
+            } catch {
+                let message = (error as? LocalizedError)?.errorDescription ?? "导入失败。"
+                failures.append(ImportFailure(fileName: displayName, message: message))
+                logger.error(
+                    "[error] Apple Photos import failed asset=\(asset.localIdentifier, privacy: .private) reason=\(message, privacy: .public)"
+                )
+            }
+        }
+
+        onProgress?(
+            ImportProgress(
+                completed: imported.count + failures.count + skippedCount,
+                total: assets.count,
+                currentFileName: ""
+            )
+        )
+        logger.info(
+            "Apple Photos import finished imported=\(imported.count) skipped=\(skippedCount) failed=\(failures.count)"
+        )
+        return ImportResult(
+            imported: imported,
+            failures: failures,
+            skippedCount: skippedCount,
+            limitedPhotoAccess: limitedAccess
+        )
+    }
+
+    private func requestPhotoLibraryAccess() async throws -> Bool {
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        let resolved: PHAuthorizationStatus
+        switch current {
+        case .authorized:
+            return false
+        case .limited:
+            if #available(macOS 14.0, *) {
+                return true
+            }
+            resolved = current
+        case .notDetermined:
+            resolved = await withCheckedContinuation { continuation in
+                PHPhotoLibrary.requestAuthorization(for: .readWrite) { status in
+                    continuation.resume(returning: status)
+                }
+            }
+        case .denied, .restricted:
+            throw PhotoLibraryError.photoLibraryAccessDenied
+        @unknown default:
+            throw PhotoLibraryError.photoLibraryAccessDenied
+        }
+
+        if resolved == .authorized {
+            return false
+        }
+        if #available(macOS 14.0, *), resolved == .limited {
+            return true
+        }
+        throw PhotoLibraryError.photoLibraryAccessDenied
+    }
+
+    private func importAppleAsset(
+        _ asset: PHAsset,
+        resources: [PHAssetResource],
+        displayName: String
+    ) async throws -> Photo {
+        let temporaryDirectory = paths.stagingURL.appendingPathComponent(
+            "apple-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fileManager.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: temporaryDirectory) }
+
+        if asset.mediaType == .video {
+            guard let videoResource = selectResource(
+                from: resources,
+                preferredTypes: [.adjustmentBaseVideo, .video, .fullSizeVideo]
+            ) else {
+                throw PhotoLibraryError.unreadableVideo(displayName)
+            }
+            let videoURL = try temporaryURL(
+                for: videoResource,
+                in: temporaryDirectory
+            )
+            try await exportResource(videoResource, to: videoURL)
+            return try await importSingleVideo(
+                from: videoURL,
+                sourceIdentifier: asset.localIdentifier
+            )
+        }
+
+        let isLivePhoto = asset.mediaType == .image
+            && asset.mediaSubtypes.contains(.photoLive)
+        if isLivePhoto {
+            guard let photoResource = selectResource(
+                from: resources,
+                preferredTypes: [.adjustmentBasePhoto, .photo, .fullSizePhoto]
+            ),
+            let motionResource = selectResource(
+                from: resources,
+                preferredTypes: [
+                    .adjustmentBasePairedVideo,
+                    .pairedVideo,
+                    .fullSizePairedVideo
+                ]
+            ) else {
+                throw PhotoLibraryError.unreadableVideo(displayName)
+            }
+
+            let photoURL = try temporaryURL(for: photoResource, in: temporaryDirectory)
+            let motionURL = try temporaryURL(for: motionResource, in: temporaryDirectory)
+            try await exportResource(photoResource, to: photoURL)
+            try await exportResource(motionResource, to: motionURL)
+            return try await importLivePhoto(
+                stillURL: photoURL,
+                motionURL: motionURL,
+                sourceIdentifier: asset.localIdentifier
+            )
+        }
+
+        guard asset.mediaType == .image,
+              let photoResource = selectResource(
+                  from: resources,
+                  preferredTypes: [.adjustmentBasePhoto, .photo, .fullSizePhoto]
+              ) else {
+            throw PhotoLibraryError.unreadableImage(displayName)
+        }
+        let photoURL = try temporaryURL(for: photoResource, in: temporaryDirectory)
+        try await exportResource(photoResource, to: photoURL)
+        return try importSinglePhoto(
+            from: photoURL,
+            sourceIdentifier: asset.localIdentifier
+        )
+    }
+
+    private func selectResource(
+        from resources: [PHAssetResource],
+        preferredTypes: [PHAssetResourceType]
+    ) -> PHAssetResource? {
+        for type in preferredTypes {
+            if let resource = resources.first(where: { $0.type == type }) {
+                return resource
+            }
+        }
+        return nil
+    }
+
+    private func temporaryURL(
+        for resource: PHAssetResource,
+        in directory: URL
+    ) throws -> URL {
+        var filename = URL(fileURLWithPath: resource.originalFilename).lastPathComponent
+        filename = filename
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        if filename.isEmpty {
+            filename = "ApplePhoto-\(UUID().uuidString)"
+        }
+        if URL(fileURLWithPath: filename).pathExtension.isEmpty,
+           let type = UTType(resource.uniformTypeIdentifier),
+           let fileExtension = type.preferredFilenameExtension {
+            filename += ".\(fileExtension)"
+        }
+        var destination = directory.appendingPathComponent(filename)
+        if fileManager.fileExists(atPath: destination.path) {
+            destination = directory.appendingPathComponent("\(UUID().uuidString)-\(filename)")
+        }
+        return destination
+    }
+
+    private func exportResource(
+        _ resource: PHAssetResource,
+        to destinationURL: URL
+    ) async throws {
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        let resourceName = resource.originalFilename
+        let requestState = PhotoResourceRequestState()
+
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation {
+                (continuation: CheckedContinuation<Void, Error>) in
+                guard fileManager.createFile(atPath: destinationURL.path, contents: nil) else {
+                    continuation.resume(
+                        throwing: PhotoLibraryError.storageFailure("无法创建 Apple 照片临时文件。")
+                    )
+                    return
+                }
+                let handle: FileHandle
+                do {
+                    handle = try FileHandle(forWritingTo: destinationURL)
+                } catch {
+                    continuation.resume(
+                        throwing: PhotoLibraryError.storageFailure("无法写入 Apple 照片临时文件。")
+                    )
+                    return
+                }
+                let writeState = PhotoResourceWriteState()
+                let manager = PHAssetResourceManager.default()
+                let requestID = manager.requestData(
+                    for: resource,
+                    options: options
+                ) { data in
+                    writeState.write(data, to: handle)
+                } completionHandler: { error in
+                    try? handle.close()
+                    if requestState.finish() {
+                        continuation.resume(throwing: CancellationError())
+                    } else if writeState.finish() != nil {
+                        continuation.resume(
+                            throwing: PhotoLibraryError.photoLibraryResourceUnavailable(
+                                resourceName
+                            )
+                        )
+                    } else if error != nil {
+                        continuation.resume(
+                            throwing: PhotoLibraryError.photoLibraryResourceUnavailable(
+                                resourceName
+                            )
+                        )
+                    } else {
+                        continuation.resume()
+                    }
+                }
+                if requestState.register(requestID) {
+                    manager.cancelDataRequest(requestID)
+                }
+            }
+        } onCancel: {
+            if let requestID = requestState.cancel() {
+                PHAssetResourceManager.default().cancelDataRequest(requestID)
+            }
+        }
+    }
+
     private func makeImportGroups(from urls: [URL]) -> [ImportGroup] {
         var groups: [ImportGroup] = []
         var consumed = Set<Int>()
@@ -329,7 +617,10 @@ public actor PhotoLibraryService {
                 == motionURL.deletingPathExtension().lastPathComponent.lowercased()
     }
 
-    private func importSinglePhoto(from sourceURL: URL) throws -> Photo {
+    private func importSinglePhoto(
+        from sourceURL: URL,
+        sourceIdentifier: String? = nil
+    ) throws -> Photo {
         let photoID = UUID()
         let originalName = sourceURL.lastPathComponent
         let storageName = "\(photoID.uuidString).\(ImageProcessor.fileExtension(for: sourceURL))"
@@ -362,7 +653,8 @@ public actor PhotoLibraryService {
                 capturedAt: metadata.capturedAt,
                 width: metadata.width,
                 height: metadata.height,
-                fileSize: Int64(values.fileSize ?? 0)
+                fileSize: Int64(values.fileSize ?? 0),
+                sourceIdentifier: sourceIdentifier
             )
             do {
                 try database.insertPhoto(photo)
@@ -383,7 +675,10 @@ public actor PhotoLibraryService {
         }
     }
 
-    private func importSingleVideo(from sourceURL: URL) async throws -> Photo {
+    private func importSingleVideo(
+        from sourceURL: URL,
+        sourceIdentifier: String? = nil
+    ) async throws -> Photo {
         let photoID = UUID()
         let originalName = sourceURL.lastPathComponent
         let storageName = "\(photoID.uuidString).\(ImageProcessor.fileExtension(for: sourceURL))"
@@ -417,7 +712,8 @@ public actor PhotoLibraryService {
                 height: metadata.height,
                 fileSize: Int64(values.fileSize ?? 0),
                 mediaKind: .video,
-                duration: metadata.duration
+                duration: metadata.duration,
+                sourceIdentifier: sourceIdentifier
             )
             do {
                 try database.insertPhoto(photo)
@@ -438,7 +734,11 @@ public actor PhotoLibraryService {
         }
     }
 
-    private func importLivePhoto(stillURL: URL, motionURL: URL) async throws -> Photo {
+    private func importLivePhoto(
+        stillURL: URL,
+        motionURL: URL,
+        sourceIdentifier: String? = nil
+    ) async throws -> Photo {
         let photoID = UUID()
         let originalName = stillURL.lastPathComponent
         let storageName = "\(photoID.uuidString).\(ImageProcessor.fileExtension(for: stillURL))"
@@ -485,7 +785,8 @@ public actor PhotoLibraryService {
                 mediaKind: .livePhoto,
                 motionStorageName: motionStorageName,
                 motionOriginalName: motionURL.lastPathComponent,
-                duration: motionMetadata.duration
+                duration: motionMetadata.duration,
+                sourceIdentifier: sourceIdentifier
             )
             do {
                 try database.insertPhoto(photo)
@@ -527,5 +828,58 @@ public actor PhotoLibraryService {
             "[error] database operation failed reason=\((error.localizedDescription), privacy: .public)"
         )
         return .databaseFailure("本地照片库数据库操作失败，请重试。")
+    }
+}
+
+private final class PhotoResourceRequestState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requestID: PHAssetResourceDataRequestID?
+    private var cancelled = false
+    private var finished = false
+
+    func register(_ requestID: PHAssetResourceDataRequestID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        self.requestID = requestID
+        return cancelled || finished
+    }
+
+    func cancel() -> PHAssetResourceDataRequestID? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return nil }
+        cancelled = true
+        return requestID
+    }
+
+    func finish() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else { return false }
+        finished = true
+        requestID = nil
+        return cancelled
+    }
+}
+
+private final class PhotoResourceWriteState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var error: Error?
+
+    func write(_ data: Data, to handle: FileHandle) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard error == nil else { return }
+        do {
+            try handle.write(contentsOf: data)
+        } catch {
+            self.error = error
+        }
+    }
+
+    func finish() -> Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        return error
     }
 }
