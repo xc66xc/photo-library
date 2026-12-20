@@ -18,17 +18,53 @@ struct SidebarView: View {
                     Spacer()
                     Text("\(model.totalPhotoCount)")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(model.activeFolderID == nil ? AppTheme.accent : AppTheme.textFaint)
+                        .foregroundStyle(
+                            !model.isTrashSelected && model.activeFolderID == nil
+                                ? AppTheme.accent
+                                : AppTheme.textFaint
+                        )
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 40)
-                .foregroundStyle(model.activeFolderID == nil ? AppTheme.accentStrong : AppTheme.text.opacity(0.82))
+                .foregroundStyle(
+                    !model.isTrashSelected && model.activeFolderID == nil
+                        ? AppTheme.accentStrong
+                        : AppTheme.text.opacity(0.82)
+                )
                 .background(
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(model.activeFolderID == nil ? AppTheme.surface : Color.clear)
+                        .fill(
+                            !model.isTrashSelected && model.activeFolderID == nil
+                                ? AppTheme.surface
+                                : Color.clear
+                        )
                 )
             }
             .buttonStyle(.plain)
+
+            Button {
+                model.selectTrash()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 15, weight: .medium))
+                    Text("废纸篓")
+                    Spacer()
+                    Text("\(model.trashCount)")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(model.isTrashSelected ? AppTheme.accent : AppTheme.textFaint)
+                }
+                .padding(.horizontal, 10)
+                .frame(height: 40)
+                .foregroundStyle(model.isTrashSelected ? AppTheme.accentStrong : AppTheme.text.opacity(0.82))
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(model.isTrashSelected ? AppTheme.surface : Color.clear)
+                )
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+            .help("查看和恢复废纸篓中的媒体")
 
             HStack {
                 Text("分类文件夹")
@@ -113,7 +149,7 @@ struct SidebarView: View {
                     Text("本地照片库")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(AppTheme.text)
-                    Text("\(model.totalPhotoCount) 项 · \(model.formattedSize(model.totalOriginalBytes))")
+                    Text("\(model.storedPhotoCount) 项 · \(model.formattedSize(model.totalOriginalBytes))")
                         .font(.system(size: 10))
                         .foregroundStyle(AppTheme.textFaint)
                         .lineLimit(1)
@@ -162,6 +198,10 @@ private struct FolderRowView: View {
         !model.childFolders(of: folder.id).isEmpty
     }
 
+    private var isSelected: Bool {
+        model.activeFolderID == folder.id && !model.isTrashSelected
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Button {
@@ -175,27 +215,32 @@ private struct FolderRowView: View {
             .opacity(hasChildren ? 1 : 0)
             .disabled(!hasChildren)
 
-            Image(systemName: model.activeFolderID == folder.id ? "folder.fill" : "folder")
+            Image(systemName: isSelected ? "folder.fill" : "folder")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(model.activeFolderID == folder.id ? AppTheme.accent : AppTheme.textSoft)
+                .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.textSoft)
 
             Text(folder.name)
-                .font(.system(size: 13, weight: model.activeFolderID == folder.id ? .semibold : .medium))
+                .font(
+                    .system(
+                        size: 13,
+                        weight: isSelected ? .semibold : .medium
+                    )
+                )
                 .lineLimit(1)
-                .foregroundStyle(model.activeFolderID == folder.id ? AppTheme.accentStrong : AppTheme.text.opacity(0.82))
+                .foregroundStyle(isSelected ? AppTheme.accentStrong : AppTheme.text.opacity(0.82))
 
             Spacer(minLength: 3)
 
             Text("\(model.photoCount(in: folder))")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(model.activeFolderID == folder.id ? AppTheme.accent : AppTheme.textFaint)
+                .foregroundStyle(isSelected ? AppTheme.accent : AppTheme.textFaint)
         }
         .padding(.leading, CGFloat(depth) * 15 + 7)
         .padding(.trailing, 8)
         .frame(height: 34)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(model.activeFolderID == folder.id ? AppTheme.accentSoft : Color.clear)
+                .fill(isSelected ? AppTheme.accentSoft : Color.clear)
         )
         .contentShape(Rectangle())
         .onTapGesture {

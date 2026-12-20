@@ -52,84 +52,88 @@ final class SQLiteDatabase {
     }
 
     func migrate() throws {
-        try execute(
-            """
-            CREATE TABLE IF NOT EXISTS folders (
-                id TEXT PRIMARY KEY NOT NULL,
-                parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
-                name TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL
-            );
-            """
-        )
-        try execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_sibling_name
-            ON folders(COALESCE(parent_id, ''), lower(name));
-            """
-        )
-        try execute("CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);")
-        try execute(
-            """
-            CREATE TABLE IF NOT EXISTS photos (
-                id TEXT PRIMARY KEY NOT NULL,
-                folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
-                original_name TEXT NOT NULL,
-                storage_name TEXT NOT NULL,
-                thumbnail_name TEXT NOT NULL,
-                story TEXT NOT NULL DEFAULT '',
-                imported_at REAL NOT NULL,
-                captured_at REAL,
-                width INTEGER NOT NULL DEFAULT 0,
-                height INTEGER NOT NULL DEFAULT 0,
-                file_size INTEGER NOT NULL DEFAULT 0,
-                media_kind TEXT NOT NULL DEFAULT 'photo',
-                motion_storage_name TEXT,
-                motion_original_name TEXT,
-                duration REAL,
-                source_identifier TEXT,
-                content_hash TEXT
-            );
-            """
-        )
-        try ensureColumn(
-            table: "photos",
-            column: "media_kind",
-            definition: "TEXT NOT NULL DEFAULT 'photo'"
-        )
-        try ensureColumn(table: "photos", column: "motion_storage_name", definition: "TEXT")
-        try ensureColumn(table: "photos", column: "motion_original_name", definition: "TEXT")
-        try ensureColumn(table: "photos", column: "duration", definition: "REAL")
-        try ensureColumn(table: "photos", column: "source_identifier", definition: "TEXT")
-        try ensureColumn(table: "photos", column: "content_hash", definition: "TEXT")
-        try execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_photos_folder_imported
-            ON photos(folder_id, imported_at DESC, id DESC);
-            """
-        )
-        try execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_photos_imported
-            ON photos(imported_at DESC, id DESC);
-            """
-        )
-        try execute(
-            """
-            CREATE UNIQUE INDEX IF NOT EXISTS idx_photos_source_identifier
-            ON photos(source_identifier)
-            WHERE source_identifier IS NOT NULL;
-            """
-        )
-        try execute(
-            """
-            CREATE INDEX IF NOT EXISTS idx_photos_content_hash
-            ON photos(content_hash)
-            WHERE content_hash IS NOT NULL;
-            """
-        )
-        try execute("PRAGMA user_version = 4;")
+        try transaction {
+            try execute(
+                """
+                CREATE TABLE IF NOT EXISTS folders (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
+                    name TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL
+                );
+                """
+            )
+            try execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_folders_sibling_name
+                ON folders(COALESCE(parent_id, ''), lower(name));
+                """
+            )
+            try execute("CREATE INDEX IF NOT EXISTS idx_folders_parent ON folders(parent_id);")
+            try execute(
+                """
+                CREATE TABLE IF NOT EXISTS photos (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+                    original_name TEXT NOT NULL,
+                    storage_name TEXT NOT NULL,
+                    thumbnail_name TEXT NOT NULL,
+                    story TEXT NOT NULL DEFAULT '',
+                    imported_at REAL NOT NULL,
+                    captured_at REAL,
+                    width INTEGER NOT NULL DEFAULT 0,
+                    height INTEGER NOT NULL DEFAULT 0,
+                    file_size INTEGER NOT NULL DEFAULT 0,
+                    media_kind TEXT NOT NULL DEFAULT 'photo',
+                    motion_storage_name TEXT,
+                    motion_original_name TEXT,
+                    duration REAL,
+                    source_identifier TEXT,
+                    content_hash TEXT,
+                    trashed_at REAL
+                );
+                """
+            )
+            try ensureColumn(
+                table: "photos",
+                column: "media_kind",
+                definition: "TEXT NOT NULL DEFAULT 'photo'"
+            )
+            try ensureColumn(table: "photos", column: "motion_storage_name", definition: "TEXT")
+            try ensureColumn(table: "photos", column: "motion_original_name", definition: "TEXT")
+            try ensureColumn(table: "photos", column: "duration", definition: "REAL")
+            try ensureColumn(table: "photos", column: "source_identifier", definition: "TEXT")
+            try ensureColumn(table: "photos", column: "content_hash", definition: "TEXT")
+            try ensureColumn(table: "photos", column: "trashed_at", definition: "REAL")
+            try execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_photos_folder_imported
+                ON photos(folder_id, imported_at DESC, id DESC);
+                """
+            )
+            try execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_photos_imported
+                ON photos(imported_at DESC, id DESC);
+                """
+            )
+            try execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_photos_source_identifier
+                ON photos(source_identifier)
+                WHERE source_identifier IS NOT NULL;
+                """
+            )
+            try execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_photos_content_hash
+                ON photos(content_hash)
+                WHERE content_hash IS NOT NULL;
+                """
+            )
+            try execute("PRAGMA user_version = 5;")
+        }
     }
 
     func execute(_ sql: String) throws {
@@ -221,7 +225,7 @@ final class SQLiteDatabase {
             SELECT id, folder_id, original_name, storage_name, thumbnail_name,
                    story, imported_at, captured_at, width, height, file_size,
                    media_kind, motion_storage_name, motion_original_name, duration,
-                   source_identifier, content_hash
+                   source_identifier, content_hash, trashed_at
             FROM photos
             ORDER BY imported_at DESC, id DESC;
             """
@@ -253,7 +257,10 @@ final class SQLiteDatabase {
                     motionOriginalName: statement.optionalText(13),
                     duration: statement.optionalDouble(14),
                     sourceIdentifier: statement.optionalText(15),
-                    contentHash: statement.optionalText(16)
+                    contentHash: statement.optionalText(16),
+                    trashedAt: statement.optionalDouble(17).map {
+                        Date(timeIntervalSince1970: $0)
+                    }
                 )
             )
         }
@@ -267,8 +274,8 @@ final class SQLiteDatabase {
                 id, folder_id, original_name, storage_name, thumbnail_name,
                 story, imported_at, captured_at, width, height, file_size,
                 media_kind, motion_storage_name, motion_original_name, duration,
-                source_identifier, content_hash
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                source_identifier, content_hash, trashed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
         )
         try statement.bind(0, photo.id.uuidString)
@@ -288,6 +295,7 @@ final class SQLiteDatabase {
         try statement.bindOptional(14, photo.duration)
         try statement.bindOptional(15, photo.sourceIdentifier)
         try statement.bindOptional(16, photo.contentHash)
+        try statement.bindOptional(17, photo.trashedAt?.timeIntervalSince1970)
         try statement.stepToCompletion()
     }
 
@@ -309,6 +317,41 @@ final class SQLiteDatabase {
         try statement.bind(0, hash)
         try statement.bind(1, photoID.uuidString)
         try statement.stepToCompletion()
+    }
+
+    func trashPhotos(ids: [UUID], at date: Date = Date()) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        return try transaction {
+            let statement = try prepare(
+                "UPDATE photos SET trashed_at = ? WHERE id = ? AND trashed_at IS NULL;"
+            )
+            var changed = 0
+            for id in Set(ids) {
+                try statement.reset()
+                try statement.bind(0, date.timeIntervalSince1970)
+                try statement.bind(1, id.uuidString)
+                try statement.stepToCompletion()
+                changed += changeCount()
+            }
+            return changed
+        }
+    }
+
+    func restorePhotos(ids: [UUID]) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        return try transaction {
+            let statement = try prepare(
+                "UPDATE photos SET trashed_at = NULL WHERE id = ? AND trashed_at IS NOT NULL;"
+            )
+            var changed = 0
+            for id in Set(ids) {
+                try statement.reset()
+                try statement.bind(0, id.uuidString)
+                try statement.stepToCompletion()
+                changed += changeCount()
+            }
+            return changed
+        }
     }
 
     func insertFolder(_ folder: PhotoFolder) throws {
@@ -348,7 +391,12 @@ final class SQLiteDatabase {
                 )
                 SELECT
                     (SELECT COUNT(*) FROM subtree),
-                    (SELECT COUNT(*) FROM photos WHERE folder_id IN (SELECT id FROM subtree));
+                    (SELECT COUNT(*) FROM photos
+                     WHERE folder_id IN (SELECT id FROM subtree)
+                       AND trashed_at IS NULL),
+                    (SELECT COUNT(*) FROM photos
+                     WHERE folder_id IN (SELECT id FROM subtree)
+                       AND trashed_at IS NOT NULL);
                 """
             )
             try countStatement.bind(0, id.uuidString)
@@ -357,6 +405,7 @@ final class SQLiteDatabase {
             }
             let folderCount = Int(countStatement.integer64(0))
             let photoCount = Int(countStatement.integer64(1))
+            let trashedPhotoCount = Int(countStatement.integer64(2))
             if folderCount == 0 {
                 throw PhotoLibraryError.folderNotFound
             }
@@ -366,7 +415,8 @@ final class SQLiteDatabase {
             try deleteStatement.stepToCompletion()
             return FolderDeletionResult(
                 removedFolderCount: folderCount,
-                unclassifiedPhotoCount: photoCount
+                unclassifiedPhotoCount: photoCount,
+                trashedPhotoCount: trashedPhotoCount
             )
         }
     }
@@ -376,7 +426,9 @@ final class SQLiteDatabase {
             if let folderID, try !folderExists(id: folderID) {
                 throw PhotoLibraryError.folderNotFound
             }
-            let statement = try prepare("UPDATE photos SET folder_id = ? WHERE id = ?;")
+            let statement = try prepare(
+                "UPDATE photos SET folder_id = ? WHERE id = ? AND trashed_at IS NULL;"
+            )
             for id in ids {
                 try statement.reset()
                 try statement.bindOptional(0, folderID?.uuidString)
@@ -386,18 +438,25 @@ final class SQLiteDatabase {
         }
     }
 
-    func updateStory(photoID: UUID, story: String) throws {
-        let statement = try prepare("UPDATE photos SET story = ? WHERE id = ?;")
+    func updateStory(photoID: UUID, story: String) throws -> Bool {
+        let statement = try prepare(
+            "UPDATE photos SET story = ? WHERE id = ? AND trashed_at IS NULL;"
+        )
         try statement.bind(0, story)
         try statement.bind(1, photoID.uuidString)
         try statement.stepToCompletion()
+        return changeCount() > 0
     }
 
     func deletePhotos(ids: [UUID]) throws -> [String] {
         try transaction {
             var names: [String] = []
             let select = try prepare(
-                "SELECT storage_name, thumbnail_name, motion_storage_name FROM photos WHERE id = ?;"
+                """
+                SELECT storage_name, thumbnail_name, motion_storage_name
+                FROM photos
+                WHERE id = ? AND trashed_at IS NOT NULL;
+                """
             )
             var foundIDs = Set<UUID>()
             for id in ids {
@@ -416,7 +475,9 @@ final class SQLiteDatabase {
                     }
                 }
             }
-            let delete = try prepare("DELETE FROM photos WHERE id = ?;")
+            let delete = try prepare(
+                "DELETE FROM photos WHERE id = ? AND trashed_at IS NOT NULL;"
+            )
             for id in foundIDs {
                 try delete.reset()
                 try delete.bind(0, id.uuidString)
@@ -424,6 +485,33 @@ final class SQLiteDatabase {
             }
             return names
         }
+    }
+
+    func emptyTrash() throws -> [String] {
+        try transaction {
+            let select = try prepare(
+                "SELECT storage_name, thumbnail_name, motion_storage_name FROM photos WHERE trashed_at IS NOT NULL;"
+            )
+            var names: [String] = []
+            while try select.step() {
+                if let storage = select.optionalText(0) {
+                    names.append(storage)
+                }
+                if let thumbnail = select.optionalText(1) {
+                    names.append(thumbnail)
+                }
+                if let motion = select.optionalText(2) {
+                    names.append(motion)
+                }
+            }
+            try execute("DELETE FROM photos WHERE trashed_at IS NOT NULL;")
+            return names
+        }
+    }
+
+    private func changeCount() -> Int {
+        guard let handle else { return 0 }
+        return Int(sqlite3_changes(handle))
     }
 }
 

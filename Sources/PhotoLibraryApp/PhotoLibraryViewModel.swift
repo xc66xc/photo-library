@@ -77,11 +77,18 @@ struct DeleteFolderRequest: Identifiable {
     let folder: PhotoFolder
     let childFolderCount: Int
     let photoCount: Int
+    let trashedPhotoCount: Int
 }
 
 struct DeletePhotosRequest: Identifiable {
     let id = UUID()
     let photoIDs: [UUID]
+    let isEmptyTrash: Bool
+
+    init(photoIDs: [UUID], isEmptyTrash: Bool = false) {
+        self.photoIDs = photoIDs
+        self.isEmptyTrash = isEmptyTrash
+    }
 }
 
 struct ExportSheetRequest: Identifiable {
@@ -91,7 +98,9 @@ struct ExportSheetRequest: Identifiable {
 
 @MainActor
 final class PhotoLibraryViewModel: ObservableObject {
-    @Published private(set) var snapshot = LibrarySnapshot.empty
+    @Published private(set) var snapshot = LibrarySnapshot.empty {
+        didSet { rebuildSnapshotCaches() }
+    }
     @Published private(set) var isBootstrapping = true
     @Published private(set) var isImporting = false
     @Published private(set) var isExporting = false
@@ -104,6 +113,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     @Published var selectedPhotoIDs = Set<UUID>()
     @Published var isMultiSelecting = false
     @Published var activeFolderID: UUID?
+    @Published var isTrashSelected = false
     @Published var filter: PhotoFilter = .all
     @Published var expandedFolderIDs = Set<UUID>()
     @Published var storyDraft = ""
@@ -132,6 +142,11 @@ final class PhotoLibraryViewModel: ObservableObject {
     private var importTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
     private var duplicateMonitorTask: Task<Void, Never>?
+    private var cachedActivePhotos: [Photo] = []
+    private var cachedTrashedPhotos: [Photo] = []
+    private var cachedClassifiedCount = 0
+    private var cachedTrashTotalBytes: Int64 = 0
+    private var cachedTotalOriginalBytes: Int64 = 0
 
     init(rootURL: URL = PhotoLibraryPaths.defaultRootURL) {
         paths = PhotoLibraryPaths(rootURL: rootURL)
@@ -149,11 +164,16 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
-    var totalPhotoCount: Int { snapshot.photos.count }
-    var classifiedCount: Int { snapshot.photos.filter { $0.folderID != nil }.count }
+    var activePhotos: [Photo] { cachedActivePhotos }
+    var trashedPhotos: [Photo] { cachedTrashedPhotos }
+    var totalPhotoCount: Int { cachedActivePhotos.count }
+    var classifiedCount: Int { cachedClassifiedCount }
     var unclassifiedCount: Int { totalPhotoCount - classifiedCount }
     var duplicateCount: Int { duplicatePhotoIDs.count }
-    var totalOriginalBytes: Int64 { snapshot.photos.reduce(0) { $0 + $1.fileSize } }
+    var trashCount: Int { cachedTrashedPhotos.count }
+    var trashTotalBytes: Int64 { cachedTrashTotalBytes }
+    var storedPhotoCount: Int { snapshot.photos.count }
+    var totalOriginalBytes: Int64 { cachedTotalOriginalBytes }
     var duplicateScanHelpText: String {
         let action = "立即检查内容完全相同的重复媒体；后台每 30 分钟自动检查"
         guard let lastDuplicateScanAt else { return action }
@@ -161,7 +181,10 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     var visiblePhotos: [Photo] {
-        var result = snapshot.photos
+        if isTrashSelected {
+            return trashedPhotos
+        }
+        var result = activePhotos
         if let activeFolderID {
             result = result.filter { $0.folderID == activeFolderID }
         }
@@ -193,9 +216,15 @@ final class PhotoLibraryViewModel: ObservableObject {
         return snapshot.folders.first { $0.id == activeFolderID }
     }
 
-    var currentTitle: String { activeFolder?.name ?? "所有媒体" }
+    var currentTitle: String {
+        if isTrashSelected { return "废纸篓" }
+        return activeFolder?.name ?? "所有媒体"
+    }
 
     var currentTitleDetail: String? {
+        if isTrashSelected {
+            return "原文件夹已删除则恢复到未分类；永久删除会移除本地原件。"
+        }
         guard let activeFolderID else { return nil }
         return snapshot.folderPath(for: activeFolderID)
     }
@@ -241,6 +270,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func setFilter(_ newFilter: PhotoFilter) {
+        isTrashSelected = false
         if newFilter == .duplicates {
             activeFolderID = nil
         }
@@ -258,6 +288,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     func photoCount(in folder: PhotoFolder) -> Int {
         let ids = snapshot.descendantFolderIDs(of: folder.id).union([folder.id])
         return snapshot.photos.filter { photo in
+            guard !photo.isTrashed else { return false }
             guard let folderID = photo.folderID else { return false }
             return ids.contains(folderID)
         }.count
@@ -269,7 +300,18 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     func selectFolder(_ id: UUID?) {
         isMultiSelecting = false
+        isTrashSelected = false
         activeFolderID = id
+        filter = .all
+        selectedPhotoIDs.removeAll()
+        selectionAnchorID = nil
+        syncStoryDraftFromSelection()
+    }
+
+    func selectTrash() {
+        isMultiSelecting = false
+        isTrashSelected = true
+        activeFolderID = nil
         filter = .all
         selectedPhotoIDs.removeAll()
         selectionAnchorID = nil
@@ -356,19 +398,24 @@ final class PhotoLibraryViewModel: ObservableObject {
         storySaveTasks[photo.id] = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 450_000_000)
             guard !Task.isCancelled else { return }
-            await self?.persistStory(photoID: photo.id)
+            _ = await self?.persistStory(photoID: photo.id)
         }
     }
 
-    func flushPendingStory() async {
+    @discardableResult
+    func flushPendingStory() async -> Bool {
         let photoIDs = Array(pendingStories.keys)
         for id in photoIDs {
             storySaveTasks[id]?.cancel()
             storySaveTasks.removeValue(forKey: id)
         }
+        var allSaved = true
         for id in photoIDs {
-            await persistStory(photoID: id)
+            if !(await persistStory(photoID: id)) {
+                allSaved = false
+            }
         }
+        return allSaved
     }
 
     func retryStorySave() {
@@ -379,7 +426,7 @@ final class PhotoLibraryViewModel: ObservableObject {
         failedStoryIDs.remove(photo.id)
         storySaveState = .saving
         Task { [weak self] in
-            await self?.persistStory(photoID: photo.id)
+            _ = await self?.persistStory(photoID: photo.id)
         }
     }
 
@@ -419,11 +466,20 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     func presentDeleteFolder(_ folder: PhotoFolder) {
-        let childCount = snapshot.descendantFolderIDs(of: folder.id).count
+        let descendantIDs = snapshot.descendantFolderIDs(of: folder.id).union([folder.id])
+        let activeCount = snapshot.photos.filter { photo in
+            guard !photo.isTrashed, let folderID = photo.folderID else { return false }
+            return descendantIDs.contains(folderID)
+        }.count
+        let trashedCount = snapshot.photos.filter { photo in
+            guard photo.isTrashed, let folderID = photo.folderID else { return false }
+            return descendantIDs.contains(folderID)
+        }.count
         deleteFolderRequest = DeleteFolderRequest(
             folder: folder,
-            childFolderCount: childCount,
-            photoCount: photoCount(in: folder)
+            childFolderCount: snapshot.descendantFolderIDs(of: folder.id).count,
+            photoCount: activeCount,
+            trashedPhotoCount: trashedCount
         )
     }
 
@@ -444,9 +500,13 @@ final class PhotoLibraryViewModel: ObservableObject {
                 snapshot.photos.contains { $0.id == id }
             }
             deleteFolderRequest = nil
+            var message = "已删除 \(result.removedFolderCount) 个文件夹，\(result.unclassifiedPhotoCount) 项正常媒体已回到“未分类”。"
+            if result.trashedPhotoCount > 0 {
+                message += "另有 \(result.trashedPhotoCount) 项废纸篓媒体在恢复时会进入“未分类”。"
+            }
             alert = AppAlert(
                 title: "文件夹已删除",
-                message: "已删除 \(result.removedFolderCount) 个文件夹，\(result.unclassifiedPhotoCount) 项媒体已回到“未分类”。"
+                message: message
             )
         } catch {
             showError(error, title: "无法删除文件夹")
@@ -498,16 +558,54 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
+    func trashPhotos(ids: [UUID]) async {
+        guard let service, !ids.isEmpty else { return }
+        guard await flushPendingStory() else { return }
+        do {
+            try await service.trashPhotos(ids: ids)
+            snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
+            clearSelection()
+        } catch {
+            showError(error, title: "无法移到废纸篓")
+        }
+    }
+
+    func restorePhotos(ids: [UUID]) async {
+        guard let service, !ids.isEmpty else { return }
+        do {
+            try await service.restorePhotos(ids: ids)
+            snapshot = try await service.snapshot()
+            refreshDuplicateMatchesFromSnapshot()
+            clearSelection()
+        } catch {
+            showError(error, title: "无法恢复媒体")
+        }
+    }
+
     func presentDeletePhotos(ids: [UUID]) {
+        let trashIDs = Set(trashedPhotos.map(\.id))
+        let validIDs = ids.filter { trashIDs.contains($0) }
+        guard !validIDs.isEmpty else { return }
+        deletePhotosRequest = DeletePhotosRequest(photoIDs: validIDs)
+    }
+
+    func presentEmptyTrash() {
+        let ids = trashedPhotos.map(\.id)
         guard !ids.isEmpty else { return }
-        deletePhotosRequest = DeletePhotosRequest(photoIDs: ids)
+        deletePhotosRequest = DeletePhotosRequest(photoIDs: ids, isEmptyTrash: true)
     }
 
     func confirmDeletePhotos(_ request: DeletePhotosRequest) async {
         guard let service else { return }
         await flushPendingStory()
         do {
-            try await service.deletePhotos(ids: request.photoIDs)
+            let cleanupFailures: [String]
+            if request.isEmptyTrash {
+                cleanupFailures = try await service.emptyTrash()
+            } else {
+                cleanupFailures = try await service.deletePhotos(ids: request.photoIDs)
+            }
             for id in request.photoIDs {
                 storySaveTasks[id]?.cancel()
                 storySaveTasks.removeValue(forKey: id)
@@ -516,10 +614,14 @@ final class PhotoLibraryViewModel: ObservableObject {
             }
             snapshot = try await service.snapshot()
             refreshDuplicateMatchesFromSnapshot()
-            selectedPhotoIDs.subtract(request.photoIDs)
-            selectionAnchorID = selectedPhotoIDs.first
+            clearSelection()
             deletePhotosRequest = nil
-            syncStoryDraftFromSelection()
+            if !cleanupFailures.isEmpty {
+                alert = AppAlert(
+                    title: "媒体记录已删除，但文件清理未完成",
+                    message: "有 \(cleanupFailures.count) 个本地文件未能移除，请检查照片库目录权限。"
+                )
+            }
         } catch {
             showError(error, title: "无法删除媒体")
         }
@@ -725,7 +827,7 @@ final class PhotoLibraryViewModel: ObservableObject {
     }
 
     private func applyDuplicateScanResult(_ result: DuplicateScanResult) {
-        let existingIDs = Set(snapshot.photos.map(\.id))
+        let existingIDs = Set(activePhotos.map(\.id))
         duplicateGroups = result.groups.compactMap { group in
             let photoIDs = group.photoIDs.filter { existingIDs.contains($0) }
             guard photoIDs.count > 1 else { return nil }
@@ -739,7 +841,7 @@ final class PhotoLibraryViewModel: ObservableObject {
 
     private func refreshDuplicateMatchesFromSnapshot() {
         var photosByHash: [String: [UUID]] = [:]
-        for photo in snapshot.photos {
+        for photo in activePhotos {
             guard let contentHash = photo.contentHash else { continue }
             photosByHash[contentHash, default: []].append(photo.id)
         }
@@ -751,6 +853,33 @@ final class PhotoLibraryViewModel: ObservableObject {
         if duplicatePhotoIDs.isEmpty && filter == .duplicates {
             filter = .all
         }
+    }
+
+    private func rebuildSnapshotCaches() {
+        var active: [Photo] = []
+        var trashed: [Photo] = []
+        var classified = 0
+        var trashBytes: Int64 = 0
+        var totalBytes: Int64 = 0
+        active.reserveCapacity(snapshot.photos.count)
+        trashed.reserveCapacity(snapshot.photos.count / 4)
+        for photo in snapshot.photos {
+            totalBytes += photo.fileSize
+            if photo.isTrashed {
+                trashed.append(photo)
+                trashBytes += photo.fileSize
+            } else {
+                active.append(photo)
+                if photo.folderID != nil {
+                    classified += 1
+                }
+            }
+        }
+        cachedActivePhotos = active
+        cachedTrashedPhotos = trashed
+        cachedClassifiedCount = classified
+        cachedTrashTotalBytes = trashBytes
+        cachedTotalOriginalBytes = totalBytes
     }
 
     private func duplicateScanAlert(for result: DuplicateScanResult) -> AppAlert {
@@ -932,8 +1061,9 @@ final class PhotoLibraryViewModel: ObservableObject {
         }
     }
 
-    private func persistStory(photoID: UUID) async {
-        guard let story = pendingStories[photoID], let service else { return }
+    private func persistStory(photoID: UUID) async -> Bool {
+        guard let story = pendingStories[photoID] else { return true }
+        guard let service else { return false }
         do {
             try await service.updateStory(photoID: photoID, story: story)
             if pendingStories[photoID] == story {
@@ -943,12 +1073,14 @@ final class PhotoLibraryViewModel: ObservableObject {
             if selectedPhotoIDs == [photoID] {
                 storySaveState = pendingStories[photoID] == nil ? .saved : .saving
             }
+            return true
         } catch {
             failedStoryIDs.insert(photoID)
             if selectedPhotoIDs == [photoID] {
                 storySaveState = .failed
             }
             showError(error, title: "故事保存失败")
+            return false
         }
     }
 

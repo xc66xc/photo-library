@@ -46,6 +46,9 @@ public struct Photo: Identifiable, Hashable, Sendable {
     public let duration: Double?
     public let sourceIdentifier: String?
     public let contentHash: String?
+    public let trashedAt: Date?
+
+    public var isTrashed: Bool { trashedAt != nil }
 
     public init(
         id: UUID = UUID(),
@@ -64,7 +67,8 @@ public struct Photo: Identifiable, Hashable, Sendable {
         motionOriginalName: String? = nil,
         duration: Double? = nil,
         sourceIdentifier: String? = nil,
-        contentHash: String? = nil
+        contentHash: String? = nil,
+        trashedAt: Date? = nil
     ) {
         self.id = id
         self.folderID = folderID
@@ -83,6 +87,7 @@ public struct Photo: Identifiable, Hashable, Sendable {
         self.duration = duration
         self.sourceIdentifier = sourceIdentifier
         self.contentHash = contentHash
+        self.trashedAt = trashedAt
     }
 }
 
@@ -227,10 +232,16 @@ public struct DuplicateScanResult: Sendable {
 public struct FolderDeletionResult: Sendable {
     public let removedFolderCount: Int
     public let unclassifiedPhotoCount: Int
+    public let trashedPhotoCount: Int
 
-    public init(removedFolderCount: Int, unclassifiedPhotoCount: Int) {
+    public init(
+        removedFolderCount: Int,
+        unclassifiedPhotoCount: Int,
+        trashedPhotoCount: Int = 0
+    ) {
         self.removedFolderCount = removedFolderCount
         self.unclassifiedPhotoCount = unclassifiedPhotoCount
+        self.trashedPhotoCount = trashedPhotoCount
     }
 }
 

@@ -368,9 +368,12 @@ private func testCategoryExportWithoutFoldersFailsAndDeletePhotoRemovesFiles() a
     }
     try expect(didThrowNoFolders, "无文件夹时分类导出应失败并提示先建立分类")
 
+    try await harness.service.trashPhotos(ids: [imported[0].id])
+    try expect(FileManager.default.fileExists(atPath: originalURL.path), "移到废纸篓不应删除原件")
+    try expect(FileManager.default.fileExists(atPath: thumbnailURL.path), "移到废纸篓不应删除缩略图")
     try await harness.service.deletePhotos(ids: [imported[0].id])
-    try expect(!FileManager.default.fileExists(atPath: originalURL.path), "删除照片应移除原件")
-    try expect(!FileManager.default.fileExists(atPath: thumbnailURL.path), "删除照片应移除缩略图")
+    try expect(!FileManager.default.fileExists(atPath: originalURL.path), "永久删除应移除原件")
+    try expect(!FileManager.default.fileExists(atPath: thumbnailURL.path), "永久删除应移除缩略图")
     let snapshot = try await harness.service.snapshot()
     try expect(snapshot.photos.isEmpty, "删除照片后数据库应为空")
 }
@@ -469,6 +472,7 @@ private func testVideoAndLivePhotoImportExportAndDelete() async throws {
 
     let stillPath = harness.paths.originalsURL.appendingPathComponent(livePhoto.storageName)
     let motionPath = harness.paths.originalsURL.appendingPathComponent(livePhoto.motionStorageName!)
+    try await harness.service.trashPhotos(ids: [livePhoto.id])
     try await harness.service.deletePhotos(ids: [livePhoto.id])
     try expect(!FileManager.default.fileExists(atPath: stillPath.path), "删除 Live Photo 应删除照片")
     try expect(!FileManager.default.fileExists(atPath: motionPath.path), "删除 Live Photo 应删除 MOV")
@@ -537,9 +541,17 @@ private func testVersionOneDatabaseMigratesToMediaSchema() async throws {
     try expect(snapshot.photos[0].contentHash == nil, "缺失原件的旧记录无法补算摘要")
     let schemaState = try sqliteOutput(
         databasePath: paths.databaseURL.path,
-        sql: "PRAGMA user_version; SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_photos_source_identifier','idx_photos_content_hash');"
+        sql: """
+        PRAGMA user_version;
+        PRAGMA table_info(photos);
+        PRAGMA foreign_key_check;
+        PRAGMA integrity_check;
+        SELECT name FROM sqlite_master WHERE type='index' AND name IN ('idx_photos_source_identifier','idx_photos_content_hash');
+        """
     )
-    try expect(schemaState.contains("4"), "数据库应迁移到 schema v4")
+    try expect(schemaState.contains("5"), "数据库应迁移到 schema v5")
+    try expect(schemaState.contains("trashed_at"), "数据库应增加废纸篓状态列")
+    try expect(schemaState.contains("ok"), "迁移后数据库完整性检查应通过")
     try expect(
         schemaState.contains("idx_photos_source_identifier"),
         "应创建 Apple 来源标识唯一索引"
@@ -684,6 +696,13 @@ private func testDuplicateScanFindsExistingDuplicatesAndBackfillsHashes() async 
     try expect(secondScan.groups.count == 1, "重复扫描结果应保持幂等")
     try expect(secondScan.backfilledHashCount == 0, "摘要齐全后再次扫描不应重复补算")
 
+    try await reopened.trashPhotos(ids: [secondPhoto.id])
+    let trashedScan = try await reopened.scanDuplicates()
+    try expect(trashedScan.groups.isEmpty, "废纸篓中的媒体不应参与重复分组")
+    try await reopened.restorePhotos(ids: [secondPhoto.id])
+    let restoredScan = try await reopened.scanDuplicates()
+    try expect(restoredScan.groups.count == 1, "恢复后重复关系应重新出现")
+
     _ = try sqliteOutput(
         databasePath: harness.paths.databaseURL.path,
         sql: "UPDATE photos SET content_hash = NULL WHERE id = '\(thirdPhoto.id.uuidString)';"
@@ -694,6 +713,211 @@ private func testDuplicateScanFindsExistingDuplicatesAndBackfillsHashes() async 
     try expect(thirdScan.groups.count == 1, "单项原件缺失不应阻止其他重复组被识别")
     try expect(thirdScan.unreadablePhotoCount == 1, "缺失原件的项目应计入无法读取")
     try expect(thirdScan.backfilledHashCount == 0, "缺失原件不应生成虚假摘要")
+}
+
+private func testTrashHidesPreservesRestoresAndSkipsImport() async throws {
+    let harness = try await makeHarness()
+    defer { try? FileManager.default.removeItem(at: harness.root) }
+    let folder = try await harness.service.createFolder(name: "旅行", parentID: nil)
+    let otherFolder = try await harness.service.createFolder(name: "工作", parentID: nil)
+    let firstURL = try makeJPEG(named: "保留故事.jpg", color: (0.7, 0.2, 0.3), in: harness.sources)
+    let secondURL = try makeJPEG(named: "正常.jpg", color: (0.2, 0.5, 0.8), in: harness.sources)
+    let imported = await harness.service.importPhotos(from: [firstURL, secondURL]).imported
+    let byName = Dictionary(uniqueKeysWithValues: imported.map { ($0.originalName, $0) })
+    let firstPhoto = try byName["保留故事.jpg"].unwrap("缺少第一张照片")
+    let secondPhoto = try byName["正常.jpg"].unwrap("缺少第二张照片")
+    try await harness.service.movePhotos(ids: [firstPhoto.id], to: folder.id)
+    let originalURL = harness.paths.originalsURL.appendingPathComponent(firstPhoto.storageName)
+    let activeDeleteFailures = try await harness.service.deletePhotos(ids: [firstPhoto.id])
+    try expect(activeDeleteFailures.isEmpty, "正常媒体不能直接永久删除")
+    try expect(FileManager.default.fileExists(atPath: originalURL.path), "拒绝永久删除时不应移除原件")
+    let afterRejectedDelete = try await harness.service.snapshot()
+    try expect(
+        afterRejectedDelete.photos.contains { $0.id == firstPhoto.id && !$0.isTrashed },
+        "正常媒体被永久删除拒绝后应保持不动"
+    )
+    _ = try sqliteOutput(
+        databasePath: harness.paths.databaseURL.path,
+        sql: "UPDATE photos SET source_identifier = 'apple-asset-1' WHERE id = '\(firstPhoto.id.uuidString)';"
+    )
+    try await harness.service.updateStory(photoID: firstPhoto.id, story: "湖边的那个早晨。")
+
+    let trashedCount = try await harness.service.trashPhotos(ids: [firstPhoto.id])
+    try expect(trashedCount == 1, "移到废纸篓应更新 1 项")
+    let trashedSnapshot = try await harness.service.snapshot()
+    let trashedPhoto = try trashedSnapshot.photos.first { $0.id == firstPhoto.id }.unwrap("废纸篓记录应保留")
+    try expect(trashedPhoto.isTrashed, "媒体应进入废纸篓状态")
+    try expect(trashedPhoto.folderID == folder.id, "移到废纸篓应保留原文件夹")
+    try expect(trashedPhoto.story == "湖边的那个早晨。", "移到废纸篓应保留故事")
+    try expect(trashedPhoto.sourceIdentifier == "apple-asset-1", "移到废纸篓应保留 Apple 来源标识")
+    try expect(FileManager.default.fileExists(atPath: originalURL.path), "移到废纸篓应保留原件")
+    try await harness.service.movePhotos(ids: [firstPhoto.id], to: otherFolder.id)
+    let movedTrashed = try await harness.service.snapshot().photos.first { $0.id == firstPhoto.id }.unwrap(
+        "废纸篓记录应保留"
+    )
+    try expect(movedTrashed.folderID == folder.id, "废纸篓记录不应被普通移动修改分类")
+    var rejectedStoryUpdate = false
+    do {
+        try await harness.service.updateStory(photoID: firstPhoto.id, story: "不应写入")
+    } catch {
+        rejectedStoryUpdate = true
+    }
+    try expect(rejectedStoryUpdate, "废纸篓记录不应允许普通故事更新")
+
+    let allZip = harness.exports.appendingPathComponent("trash-all.zip")
+    let allResult = try await harness.service.export(mode: .all, to: allZip)
+    try expect(allResult.photoCount == 1, "全量导出应排除废纸篓媒体")
+    let allEntries = try unzipEntries(allZip)
+    try expect(!allEntries.contains("保留故事.jpg"), "废纸篓照片不应进入压缩包")
+    try expect(allEntries.contains("正常.jpg"), "正常媒体应继续进入压缩包")
+
+    let reimportWhileTrashed = await harness.service.importPhotos(from: [firstURL])
+    try expect(reimportWhileTrashed.imported.isEmpty, "废纸篓期间不应重新导入相同内容")
+    try expect(reimportWhileTrashed.skippedCount == 1, "废纸篓内容应被导入查重跳过")
+
+    let restoredCount = try await harness.service.restorePhotos(ids: [firstPhoto.id])
+    try expect(restoredCount == 1, "恢复应更新 1 项")
+    let restoredSnapshot = try await harness.service.snapshot()
+    let restoredPhoto = try restoredSnapshot.photos.first { $0.id == firstPhoto.id }.unwrap("恢复后记录应保留")
+    try expect(!restoredPhoto.isTrashed, "恢复后应回到正常状态")
+    try expect(restoredPhoto.folderID == folder.id, "恢复后应回到原文件夹")
+    try expect(restoredPhoto.story == "湖边的那个早晨。", "恢复后应保留故事")
+
+    _ = try await harness.service.trashPhotos(ids: [firstPhoto.id])
+    let folderDeletion = try await harness.service.deleteFolder(id: folder.id)
+    try expect(folderDeletion.unclassifiedPhotoCount == 0, "文件夹删除提示不应统计废纸篓项目")
+    try expect(folderDeletion.trashedPhotoCount == 1, "文件夹删除应披露受影响的废纸篓项目")
+    _ = try await harness.service.restorePhotos(ids: [firstPhoto.id])
+    let restoredWithoutFolder = try await harness.service.snapshot().photos.first { $0.id == firstPhoto.id }.unwrap(
+        "文件夹删除后仍应保留废纸篓记录"
+    )
+    try expect(restoredWithoutFolder.folderID == nil, "原文件夹已删除时恢复应进入未分类")
+    try expect(restoredWithoutFolder.story == "湖边的那个早晨。", "文件夹删除后恢复仍应保留故事")
+
+    _ = try await harness.service.trashPhotos(ids: [firstPhoto.id])
+    try await harness.service.deletePhotos(ids: [firstPhoto.id])
+    try expect(!FileManager.default.fileExists(atPath: originalURL.path), "永久删除应移除废纸篓原件")
+    let afterDelete = try await harness.service.snapshot()
+    try expect(!afterDelete.photos.contains { $0.id == firstPhoto.id }, "永久删除应移除数据库记录")
+    try expect(
+        afterDelete.photos.contains { $0.id == secondPhoto.id && !$0.isTrashed },
+        "永久删除不应影响其他正常媒体"
+    )
+    let reimportAfterDelete = await harness.service.importPhotos(from: [firstURL])
+    try expect(reimportAfterDelete.imported.count == 1, "永久删除后应允许重新导入")
+    try expect(reimportAfterDelete.skippedCount == 0, "永久删除后不应继续记住旧指纹")
+
+    let remainingActiveIDs = afterDelete.photos.filter { !$0.isTrashed }.map(\.id)
+        + reimportAfterDelete.imported.map(\.id)
+    let beforeEmpty = try await harness.service.snapshot()
+    let filesBeforeEmpty = beforeEmpty.photos.flatMap { photo -> [URL] in
+        var urls = [
+            harness.paths.originalsURL.appendingPathComponent(photo.storageName),
+            harness.paths.thumbnailsURL.appendingPathComponent(photo.thumbnailName)
+        ]
+        if let motion = photo.motionStorageName {
+            urls.append(harness.paths.originalsURL.appendingPathComponent(motion))
+        }
+        return urls
+    }
+    _ = try await harness.service.trashPhotos(ids: remainingActiveIDs)
+    let emptyFailures = try await harness.service.emptyTrash()
+    try expect(emptyFailures.isEmpty, "清空废纸篓不应遗留清理失败的文件")
+    try expect(
+        filesBeforeEmpty.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) },
+        "清空废纸篓应删除全部本地文件"
+    )
+    let emptied = try await harness.service.snapshot()
+    try expect(emptied.photos.isEmpty, "清空废纸篓应移除全部记录")
+}
+
+private func testVersionFourDatabaseMigratesToTrashSchema() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("PhotoLibraryV4Migration-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let paths = PhotoLibraryPaths(rootURL: root)
+    try paths.prepare()
+    let legacyID = "22222222-2222-2222-2222-222222222222"
+
+    var database: OpaquePointer?
+    guard sqlite3_open(paths.databaseURL.path, &database) == SQLITE_OK, let database else {
+        throw TestFailure("无法创建 v4 测试数据库")
+    }
+    let schema = """
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE folders (
+        id TEXT PRIMARY KEY NOT NULL,
+        parent_id TEXT REFERENCES folders(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL
+    );
+    CREATE TABLE photos (
+        id TEXT PRIMARY KEY NOT NULL,
+        folder_id TEXT REFERENCES folders(id) ON DELETE SET NULL,
+        original_name TEXT NOT NULL,
+        storage_name TEXT NOT NULL,
+        thumbnail_name TEXT NOT NULL,
+        story TEXT NOT NULL DEFAULT '',
+        imported_at REAL NOT NULL,
+        captured_at REAL,
+        width INTEGER NOT NULL DEFAULT 0,
+        height INTEGER NOT NULL DEFAULT 0,
+        file_size INTEGER NOT NULL DEFAULT 0,
+        media_kind TEXT NOT NULL DEFAULT 'photo',
+        motion_storage_name TEXT,
+        motion_original_name TEXT,
+        duration REAL,
+        source_identifier TEXT,
+        content_hash TEXT
+    );
+    INSERT INTO photos (
+        id, original_name, storage_name, thumbnail_name, story,
+        imported_at, width, height, file_size, media_kind
+    ) VALUES (
+        '\(legacyID)', 'v4.jpg', '\(legacyID).jpg', '\(legacyID).jpg',
+        'v4 故事', 1000, 100, 80, 2048, 'photo'
+    );
+    PRAGMA user_version = 4;
+    """
+    var errorMessage: UnsafeMutablePointer<CChar>?
+    let executionResult = sqlite3_exec(database, schema, nil, nil, &errorMessage)
+    if executionResult != SQLITE_OK {
+        let message = errorMessage.map { String(cString: $0) } ?? "未知错误"
+        sqlite3_free(errorMessage)
+        sqlite3_close(database)
+        throw TestFailure("v4 数据库初始化失败：\(message)")
+    }
+    sqlite3_close(database)
+
+    let service = try PhotoLibraryService(rootURL: root)
+    _ = try await service.bootstrap()
+    let reopened = try PhotoLibraryService(rootURL: root)
+    let snapshot = try await reopened.bootstrap()
+    try expect(snapshot.photos.count == 1, "v4 迁移后旧记录应保留")
+    try expect(snapshot.photos[0].trashedAt == nil, "旧记录迁移后应处于正常状态")
+    try expect(snapshot.photos[0].story == "v4 故事", "v4 迁移后故事应保留")
+
+    let schemaState = try sqliteOutput(
+        databasePath: paths.databaseURL.path,
+        sql: """
+        PRAGMA user_version;
+        PRAGMA table_info(photos);
+        PRAGMA foreign_key_check;
+        PRAGMA integrity_check;
+        """
+    )
+    try expect(schemaState.contains("5"), "v4 数据库应迁移到 schema v5")
+    try expect(schemaState.contains("trashed_at"), "v4 迁移应增加废纸篓列")
+    try expect(schemaState.contains("ok"), "v4 迁移应通过完整性检查")
+
+    let legacyIDValue = try UUID(uuidString: legacyID).unwrap("测试 UUID 无效")
+    try await reopened.trashPhotos(ids: [legacyIDValue])
+    let trashed = try await reopened.snapshot()
+    try expect(trashed.photos[0].isTrashed, "迁移后的旧记录应可移入废纸篓")
+    try await reopened.restorePhotos(ids: [legacyIDValue])
+    let restored = try await reopened.snapshot()
+    try expect(!restored.photos[0].isTrashed, "迁移后的旧记录应可恢复")
 }
 
 private func testMissingOriginalDoesNotBlockReimport() async throws {
@@ -733,10 +957,12 @@ private struct PhotoLibraryTestRunner {
             ("ZIP 反斜杠路径校验", testBackslashFolderNameIsRejected),
             ("视频与 Live Photo 导入导出删除", testVideoAndLivePhotoImportExportAndDelete),
             ("v1 数据库迁移到媒体模型", testVersionOneDatabaseMigratesToMediaSchema),
+            ("v4 数据库迁移到废纸篓结构", testVersionFourDatabaseMigratesToTrashSchema),
             ("递归文件夹导入", testRecursiveFolderImportSkipsHiddenAndUnsupportedFiles),
             ("精确内容重复检查", testExactDuplicateContentIsSkipped),
             ("既有媒体补算内容摘要", testExistingLibraryBackfillsContentHashes),
             ("后台扫描识别重复并补算摘要", testDuplicateScanFindsExistingDuplicatesAndBackfillsHashes),
+            ("废纸篓隐藏、恢复与导入跳过", testTrashHidesPreservesRestoresAndSkipsImport),
             ("原件缺失不阻止重新导入", testMissingOriginalDoesNotBlockReimport)
         ]
 
