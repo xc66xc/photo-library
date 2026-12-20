@@ -46,14 +46,15 @@ public actor PhotoLibraryService {
     public func scanDuplicates() async throws -> DuplicateScanResult {
         let scanID = UUID().uuidString
         let photos = try database.fetchPhotos()
+        let activePhotos = photos.filter { !$0.isTrashed }
         var hashesByPhotoID = Dictionary(
-            uniqueKeysWithValues: photos.compactMap { photo in
+            uniqueKeysWithValues: activePhotos.compactMap { photo in
                 photo.contentHash.map { (photo.id, $0) }
             }
         )
-        let missingHashes = photos.filter { $0.contentHash == nil }
+        let missingHashes = activePhotos.filter { $0.contentHash == nil }
         logger.info(
-            "duplicate scan started scan_id=\(scanID, privacy: .public) photos=\(photos.count) missing_hash=\(missingHashes.count)"
+            "duplicate scan started scan_id=\(scanID, privacy: .public) photos=\(activePhotos.count) missing_hash=\(missingHashes.count)"
         )
 
         var backfilledHashCount = 0
@@ -118,7 +119,7 @@ public actor PhotoLibraryService {
         }
 
         var photosByHash: [String: [UUID]] = [:]
-        for photo in photos {
+        for photo in activePhotos {
             guard let contentHash = hashesByPhotoID[photo.id] else { continue }
             photosByHash[contentHash, default: []].append(photo.id)
         }
@@ -130,7 +131,7 @@ public actor PhotoLibraryService {
             }
         let result = DuplicateScanResult(
             groups: groups,
-            checkedPhotoCount: photos.count,
+            checkedPhotoCount: activePhotos.count,
             backfilledHashCount: backfilledHashCount,
             unreadablePhotoCount: unreadablePhotoCount
         )
@@ -366,46 +367,88 @@ public actor PhotoLibraryService {
         try movePhotos(ids: ids, to: nil)
     }
 
-    public func updateStory(photoID: UUID, story: String) throws {
+    @discardableResult
+    public func trashPhotos(ids: [UUID]) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
         do {
-            try database.updateStory(photoID: photoID, story: story)
-            logger.info("story updated photo=\(photoID.uuidString, privacy: .public)")
+            let changed = try database.trashPhotos(ids: ids)
+            logger.info(
+                "photos trashed requested=\(ids.count) changed=\(changed)"
+            )
+            return changed
         } catch {
             throw wrapDatabaseError(error)
         }
     }
 
-    public func deletePhotos(ids: [UUID]) throws {
-        guard !ids.isEmpty else { return }
+    @discardableResult
+    public func restorePhotos(ids: [UUID]) throws -> Int {
+        guard !ids.isEmpty else { return 0 }
+        do {
+            let changed = try database.restorePhotos(ids: ids)
+            logger.info(
+                "photos restored requested=\(ids.count) changed=\(changed)"
+            )
+            return changed
+        } catch {
+            throw wrapDatabaseError(error)
+        }
+    }
+
+    public func updateStory(photoID: UUID, story: String) throws {
+        do {
+            guard try database.updateStory(photoID: photoID, story: story) else {
+                throw PhotoLibraryError.storageFailure("无法保存故事：该媒体已在废纸篓中或已被移除。")
+            }
+            logger.info("story updated photo=\(photoID.uuidString, privacy: .public)")
+        } catch let error as PhotoLibraryError {
+            throw error
+        } catch {
+            throw wrapDatabaseError(error)
+        }
+    }
+
+    @discardableResult
+    public func deletePhotos(ids: [UUID]) throws -> [String] {
+        guard !ids.isEmpty else { return [] }
         let names: [String]
         do {
             names = try database.deletePhotos(ids: ids)
         } catch {
             throw wrapDatabaseError(error)
         }
+        let cleanupFailures = cleanupFiles(named: names)
+        logger.info(
+            "photos permanently deleted requested=\(ids.count) files=\(names.count) cleanup_failed=\(cleanupFailures.count)"
+        )
+        return cleanupFailures
+    }
 
-        for name in names {
-            let original = paths.originalsURL.appendingPathComponent(name)
-            let thumbnail = paths.thumbnailsURL.appendingPathComponent(name)
-            let target = fileManager.fileExists(atPath: original.path) ? original : thumbnail
-            guard fileManager.fileExists(atPath: target.path) else { continue }
-            do {
-                try fileManager.removeItem(at: target)
-            } catch {
-                logger.error(
-                    "[error] photo cleanup failed file=\(target.lastPathComponent, privacy: .public)"
-                )
-            }
+    @discardableResult
+    public func emptyTrash() throws -> [String] {
+        let names: [String]
+        do {
+            names = try database.emptyTrash()
+        } catch {
+            throw wrapDatabaseError(error)
         }
-        logger.info("photos deleted count=\(ids.count)")
+        let cleanupFailures = cleanupFiles(named: names)
+        logger.info(
+            "trash emptied files=\(names.count) cleanup_failed=\(cleanupFailures.count)"
+        )
+        return cleanupFailures
     }
 
     public func export(mode: ExportMode, to destinationURL: URL) throws -> ExportResult {
         let snapshot = try database.fetchSnapshot()
+        let activeSnapshot = LibrarySnapshot(
+            photos: snapshot.photos.filter { !$0.isTrashed },
+            folders: snapshot.folders
+        )
         do {
             let result = try ZIPExporter.export(
                 mode: mode,
-                snapshot: snapshot,
+                snapshot: activeSnapshot,
                 paths: paths,
                 destinationURL: destinationURL
             )
@@ -1063,6 +1106,27 @@ public actor PhotoLibraryService {
             throw PhotoLibraryError.invalidFolderName
         }
         return clean
+    }
+
+    private func cleanupFiles(named names: [String]) -> [String] {
+        var failed = Set<String>()
+        for name in Set(names) {
+            for target in [
+                paths.originalsURL.appendingPathComponent(name),
+                paths.thumbnailsURL.appendingPathComponent(name)
+            ] {
+                guard fileManager.fileExists(atPath: target.path) else { continue }
+                do {
+                    try fileManager.removeItem(at: target)
+                } catch {
+                    logger.error(
+                        "[error] photo cleanup failed file=\(target.lastPathComponent, privacy: .public)"
+                    )
+                    failed.insert(target.path)
+                }
+            }
+        }
+        return failed.sorted()
     }
 
     private func wrapDatabaseError(_ error: Error) -> PhotoLibraryError {

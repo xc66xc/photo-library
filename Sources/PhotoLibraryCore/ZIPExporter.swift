@@ -13,9 +13,10 @@ enum ZIPExporter {
         paths: PhotoLibraryPaths,
         destinationURL: URL
     ) throws -> ExportResult {
+        let activePhotos = snapshot.photos.filter { !$0.isTrashed }
         switch mode {
         case .all:
-            guard !snapshot.photos.isEmpty else {
+            guard !activePhotos.isEmpty else {
                 throw PhotoLibraryError.emptyLibrary
             }
         case .categories:
@@ -36,7 +37,7 @@ enum ZIPExporter {
         switch mode {
         case .all:
             var usedNames: [String: Set<String>] = [:]
-            for photo in snapshot.photos.sorted(
+            for photo in activePhotos.sorted(
                 by: { $0.originalName.localizedStandardCompare($1.originalName) == .orderedAscending }
             ) {
                 try appendEntries(
@@ -65,7 +66,7 @@ enum ZIPExporter {
             }
 
             var usedNames: [String: Set<String>] = [:]
-            for photo in snapshot.photos {
+            for photo in activePhotos {
                 guard let folderID = photo.folderID else { continue }
                 let components = snapshot.folderPathComponents(for: folderID).map(safeComponent)
                 guard !components.isEmpty else { continue }

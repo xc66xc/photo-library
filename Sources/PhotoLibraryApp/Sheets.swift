@@ -282,7 +282,7 @@ struct ExportSheet: View {
 
                 if mode == .all {
                     notice(
-                        "全部 \(model.totalPhotoCount) 项媒体都会进入压缩包，包括未分类项目。Live Photo 的照片与 MOV 会以同名配对文件保留。",
+                        "全部 \(model.totalPhotoCount) 项正常媒体都会进入压缩包，包括未分类项目；废纸篓不参与导出。Live Photo 的照片与 MOV 会以同名配对文件保留。",
                         color: AppTheme.accentSoft,
                         foreground: AppTheme.accentStrong,
                         icon: "info.circle"
@@ -296,7 +296,7 @@ struct ExportSheet: View {
                     )
                 } else {
                     notice(
-                        "只导出已建立分类中的 \(model.classifiedCount) 项媒体；未分类的 \(model.unclassifiedCount) 项不会进入压缩包。空文件夹会保留。",
+                        "只导出已建立分类中的 \(model.classifiedCount) 项正常媒体；未分类和废纸篓中的媒体不会进入压缩包。空文件夹会保留。",
                         color: AppTheme.accentSoft,
                         foreground: AppTheme.accentStrong,
                         icon: "info.circle"
@@ -476,11 +476,7 @@ struct DeleteFolderSheet: View {
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "arrow.uturn.backward.circle")
                         .foregroundStyle(AppTheme.accent)
-                    Text(
-                        request.photoCount > 0
-                            ? "里面的 \(request.photoCount) 个项目会保留，并全部回到“未分类”。"
-                            : "这个文件夹里没有媒体项目。"
-                    )
+                    Text(impactText)
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.accentStrong)
                 }
@@ -517,6 +513,20 @@ struct DeleteFolderSheet: View {
         .frame(width: 460)
         .background(AppTheme.surface)
     }
+
+    private var impactText: String {
+        var lines: [String] = []
+        if request.photoCount > 0 {
+            lines.append("里面的 \(request.photoCount) 个正常项目会保留，并全部回到“未分类”。")
+        }
+        if request.trashedPhotoCount > 0 {
+            lines.append("废纸篓中的 \(request.trashedPhotoCount) 个项目会保留，恢复时将进入“未分类”。")
+        }
+        if lines.isEmpty {
+            return "这个文件夹里没有媒体项目。"
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 struct DeletePhotosSheet: View {
@@ -527,14 +537,23 @@ struct DeletePhotosSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SheetHeader(title: "删除媒体", subtitle: "此操作不能撤销") {
+            SheetHeader(
+                title: request.isEmptyTrash ? "清空废纸篓" : "永久删除媒体",
+                subtitle: "此操作不能撤销"
+            ) {
                 dismiss()
             }
             Divider().overlay(AppTheme.borderSoft)
             VStack(alignment: .leading, spacing: 12) {
-                Text("将永久删除所选的 \(request.photoIDs.count) 个媒体项目")
+                Text(
+                    request.isEmptyTrash
+                        ? "将永久删除废纸篓中的 \(request.photoIDs.count) 个媒体项目"
+                        : "将永久删除所选的 \(request.photoIDs.count) 个媒体项目"
+                )
                     .font(.system(size: 14, weight: .semibold))
-                Text("本地媒体库中的原件、缩略图和故事都会一起删除；Live Photo 会同时删除配对 MOV。")
+                Text(
+                    "本地媒体库中的原件、缩略图和故事都会一起删除；Live Photo 会同时删除配对 MOV。删除后未来导入相同内容时会重新导入。"
+                )
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.danger)
                     .padding(11)
@@ -551,7 +570,7 @@ struct DeletePhotosSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }
                     .buttonStyle(PanelButtonStyle())
-                Button("永久删除") {
+                Button(request.isEmptyTrash ? "清空废纸篓" : "永久删除") {
                     isDeleting = true
                     Task {
                         await model.confirmDeletePhotos(request)

@@ -14,7 +14,13 @@ struct LibraryContentView: View {
             header
             Divider().overlay(AppTheme.borderSoft)
 
-            if model.snapshot.photos.isEmpty {
+            if model.isTrashSelected {
+                if model.visiblePhotos.isEmpty {
+                    EmptyFolderView()
+                } else {
+                    photoGrid
+                }
+            } else if model.totalPhotoCount == 0, model.trashCount == 0 {
                 EmptyLibraryView()
             } else if model.visiblePhotos.isEmpty {
                 EmptyFolderView()
@@ -33,7 +39,14 @@ struct LibraryContentView: View {
                         .font(.system(size: 25, weight: .bold))
                         .foregroundStyle(AppTheme.text)
                         .lineLimit(1)
-                    if let path = model.currentTitleDetail {
+                    if model.isTrashSelected {
+                        Text(
+                            "共 \(model.trashCount) 项 · \(model.formattedSize(model.trashTotalBytes)) · 原文件夹已删除则恢复到未分类"
+                        )
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(AppTheme.textSoft)
+                            .lineLimit(1)
+                    } else if let path = model.currentTitleDetail {
                         Text(path)
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(AppTheme.textSoft)
@@ -47,66 +60,88 @@ struct LibraryContentView: View {
 
                 Spacer()
 
-                HStack(spacing: 8) {
-                    Button {
-                        model.chooseAndImport()
-                    } label: {
-                        Label("导入媒体", systemImage: "square.and.arrow.down")
-                    }
-                    .buttonStyle(PanelButtonStyle(prominent: true))
-                    .disabled(model.isImporting || model.isExporting)
-
-                    Button {
-                        model.chooseFolderAndImport()
-                    } label: {
-                        Label("导入文件夹", systemImage: "folder.badge.plus")
+                if model.isTrashSelected {
+                    Button("清空废纸篓") {
+                        model.presentEmptyTrash()
                     }
                     .buttonStyle(PanelButtonStyle())
-                    .disabled(model.isImporting || model.isExporting)
+                    .foregroundStyle(AppTheme.danger)
+                    .disabled(model.trashCount == 0)
+                } else {
+                    HStack(spacing: 8) {
+                        Button {
+                            model.chooseAndImport()
+                        } label: {
+                            Label("导入媒体", systemImage: "square.and.arrow.down")
+                        }
+                        .buttonStyle(PanelButtonStyle(prominent: true))
+                        .disabled(model.isImporting || model.isExporting)
 
-                    Button {
-                        model.startApplePhotosImport()
-                    } label: {
-                        Label("Apple 照片", systemImage: "photo.stack")
-                    }
-                    .buttonStyle(PanelButtonStyle())
-                    .disabled(model.isImporting || model.isExporting)
-                    .help("从 macOS“照片”App 的系统图库增量导入")
+                        Button {
+                            model.chooseFolderAndImport()
+                        } label: {
+                            Label("导入文件夹", systemImage: "folder.badge.plus")
+                        }
+                        .buttonStyle(PanelButtonStyle())
+                        .disabled(model.isImporting || model.isExporting)
 
-                    Button("全量导出") {
-                        model.presentExportSheet(mode: .all)
-                    }
-                    .buttonStyle(PanelButtonStyle())
-                    .disabled(model.isImporting || model.isExporting)
+                        Button {
+                            model.startApplePhotosImport()
+                        } label: {
+                            Label("Apple 照片", systemImage: "photo.stack")
+                        }
+                        .buttonStyle(PanelButtonStyle())
+                        .disabled(model.isImporting || model.isExporting)
+                        .help("从 macOS“照片”App 的系统图库增量导入")
 
-                    Button("分类导出") {
-                        model.presentExportSheet(mode: .categories)
+                        Button("全量导出") {
+                            model.presentExportSheet(mode: .all)
+                        }
+                        .buttonStyle(PanelButtonStyle())
+                        .disabled(model.isImporting || model.isExporting)
+
+                        Button("分类导出") {
+                            model.presentExportSheet(mode: .categories)
+                        }
+                        .buttonStyle(PanelButtonStyle())
+                        .disabled(model.isImporting || model.isExporting)
                     }
-                    .buttonStyle(PanelButtonStyle())
-                    .disabled(model.isImporting || model.isExporting)
                 }
             }
 
             HStack {
-                HStack(spacing: 3) {
-                    filterButton(.all, count: model.totalPhotoCount)
-                    filterButton(.classified, count: model.classifiedCount)
-                    filterButton(.unclassified, count: model.unclassifiedCount)
-                    if model.duplicateCount > 0 {
-                        filterButton(.duplicates, count: model.duplicateCount)
+                if model.isTrashSelected {
+                    HStack(spacing: 6) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("废纸篓中的媒体不参与导出；永久删除后无法恢复。")
+                            .lineLimit(1)
                     }
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(AppTheme.textSoft)
+                } else {
+                    HStack(spacing: 3) {
+                        filterButton(.all, count: model.totalPhotoCount)
+                        filterButton(.classified, count: model.classifiedCount)
+                        filterButton(.unclassified, count: model.unclassifiedCount)
+                        if model.duplicateCount > 0 {
+                            filterButton(.duplicates, count: model.duplicateCount)
+                        }
+                    }
+                    .padding(3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(AppTheme.sidebar)
+                    )
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(3)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(AppTheme.sidebar)
-                )
-                .fixedSize(horizontal: true, vertical: false)
 
                 Spacer()
 
                 HStack(spacing: 10) {
-                    duplicateScanButton
+                    if !model.isTrashSelected {
+                        duplicateScanButton
+                    }
 
                     Button {
                         model.toggleMultiSelectMode()
@@ -392,17 +427,27 @@ private struct PhotoCardView: View {
             image = await model.thumbnail(for: photo)
         }
         .contextMenu {
-            Button("更换文件夹…") {
-                model.presentMoveSheet(photoIDs: targetPhotoIDs)
-            }
-            if photo.folderID != nil {
-                Button("移出分类") {
-                    Task { await model.removePhotosFromFolders(ids: targetPhotoIDs) }
+            if photo.isTrashed {
+                Button("恢复") {
+                    Task { await model.restorePhotos(ids: targetPhotoIDs) }
                 }
-            }
-            Divider()
-            Button("删除媒体…", role: .destructive) {
-                model.presentDeletePhotos(ids: targetPhotoIDs)
+                Divider()
+                Button("永久删除…", role: .destructive) {
+                    model.presentDeletePhotos(ids: targetPhotoIDs)
+                }
+            } else {
+                Button("更换文件夹…") {
+                    model.presentMoveSheet(photoIDs: targetPhotoIDs)
+                }
+                if photo.folderID != nil {
+                    Button("移出分类") {
+                        Task { await model.removePhotosFromFolders(ids: targetPhotoIDs) }
+                    }
+                }
+                Divider()
+                Button("移到废纸篓") {
+                    Task { await model.trashPhotos(ids: targetPhotoIDs) }
+                }
             }
         }
         .accessibilityElement(children: .combine)
@@ -488,7 +533,29 @@ private struct EmptyFolderView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            if model.filter == .duplicates {
+            if model.isTrashSelected {
+                Image(systemName: "trash")
+                    .font(.system(size: 38, weight: .light))
+                    .foregroundStyle(AppTheme.textFaint)
+                Text("废纸篓是空的")
+                    .font(.system(size: 17, weight: .semibold))
+                Text("被移到废纸篓的媒体会显示在这里；恢复时原文件夹不存在则进入未分类。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textSoft)
+            } else if model.totalPhotoCount == 0, model.trashCount > 0 {
+                Image(systemName: "trash")
+                    .font(.system(size: 38, weight: .light))
+                    .foregroundStyle(AppTheme.textFaint)
+                Text("所有媒体都在废纸篓")
+                    .font(.system(size: 17, weight: .semibold))
+                Text("可以从废纸篓恢复媒体，或继续导入新的照片和视频。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(AppTheme.textSoft)
+                Button("打开废纸篓") {
+                    model.selectTrash()
+                }
+                .buttonStyle(PanelButtonStyle())
+            } else if model.filter == .duplicates {
                 Image(systemName: "checkmark.circle")
                     .font(.system(size: 38, weight: .light))
                     .foregroundStyle(AppTheme.accent)

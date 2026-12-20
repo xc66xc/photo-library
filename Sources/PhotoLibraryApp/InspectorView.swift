@@ -21,10 +21,12 @@ struct InspectorView: View {
 }
 
 private struct EmptyInspector: View {
+    @EnvironmentObject private var model: PhotoLibraryViewModel
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("媒体详情")
+                Text(model.isTrashSelected ? "废纸篓" : "媒体详情")
                     .font(.system(size: 13, weight: .bold))
                 Spacer()
             }
@@ -39,13 +41,21 @@ private struct EmptyInspector: View {
                     Circle()
                         .fill(AppTheme.accentSoft)
                         .frame(width: 72, height: 72)
-                    Image(systemName: "photo.on.rectangle.angled")
+                    Image(systemName: model.isTrashSelected ? "trash" : "photo.on.rectangle.angled")
                         .font(.system(size: 27, weight: .medium))
                         .foregroundStyle(AppTheme.accent)
                 }
-                Text("选择一项查看详情")
+                Text(
+                    model.isTrashSelected
+                        ? (model.trashCount == 0 ? "废纸篓是空的" : "选择一项后恢复或删除")
+                        : "选择一项查看详情"
+                )
                     .font(.system(size: 17, weight: .bold))
-                Text("点击照片、视频或 Live Photo，这里会显示预览、分类位置和故事。")
+                Text(
+                    model.isTrashSelected
+                        ? "恢复后回到原文件夹，原文件夹已删除则进入未分类；永久删除会移除本地原件。"
+                        : "点击照片、视频或 Live Photo，这里会显示预览、分类位置和故事。"
+                )
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSoft)
                     .multilineTextAlignment(.center)
@@ -130,18 +140,24 @@ private struct SinglePhotoInspector: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 4)
-                            Button(photo.folderID == nil ? "选择文件夹" : "更换") {
-                                model.presentMoveSheet(photoIDs: [photo.id])
+                            if photo.isTrashed {
+                                Text(path == nil ? "恢复后为未分类" : "恢复后回原文件夹")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .foregroundStyle(AppTheme.textFaint)
+                            } else {
+                                Button(photo.folderID == nil ? "选择文件夹" : "更换") {
+                                    model.presentMoveSheet(photoIDs: [photo.id])
+                                }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10, weight: .bold))
+                                .foregroundStyle(AppTheme.accentStrong)
+                                .padding(.horizontal, 8)
+                                .frame(height: 28)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(AppTheme.accentSoft)
+                                )
                             }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(AppTheme.accentStrong)
-                            .padding(.horizontal, 8)
-                            .frame(height: 28)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(AppTheme.accentSoft)
-                            )
                         }
                         .padding(.horizontal, 10)
                         .frame(height: 45)
@@ -180,21 +196,29 @@ private struct SinglePhotoInspector: View {
                             RoundedRectangle(cornerRadius: 11, style: .continuous)
                                 .stroke(AppTheme.border, lineWidth: 1)
                         )
+                        .disabled(photo.isTrashed)
+                        .opacity(photo.isTrashed ? 0.72 : 1)
 
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(saveStateColor)
-                                .frame(width: 7, height: 7)
-                            Text(saveStateText)
+                        if photo.isTrashed {
+                            Text("恢复后可继续编辑故事")
                                 .font(.system(size: 10))
-                                .foregroundStyle(AppTheme.textSoft)
-                            if model.storySaveState == .failed {
-                                Button("重试") {
-                                    model.retryStorySave()
+                                .foregroundStyle(AppTheme.textFaint)
+                        } else {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(saveStateColor)
+                                    .frame(width: 7, height: 7)
+                                Text(saveStateText)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(AppTheme.textSoft)
+                                if model.storySaveState == .failed {
+                                    Button("重试") {
+                                        model.retryStorySave()
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundStyle(AppTheme.danger)
                                 }
-                                .buttonStyle(.plain)
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(AppTheme.danger)
                             }
                         }
                     }
@@ -230,7 +254,7 @@ private struct SinglePhotoInspector: View {
 
     private var inspectorHeader: some View {
         HStack {
-            Text("媒体详情")
+            Text(photo.isTrashed ? "废纸篓详情" : "媒体详情")
                 .font(.system(size: 13, weight: .bold))
             Spacer()
             Button {
@@ -248,29 +272,50 @@ private struct SinglePhotoInspector: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 8) {
-            Button("更换文件夹") {
-                model.presentMoveSheet(photoIDs: [photo.id])
-            }
-            .buttonStyle(PanelButtonStyle())
-            .frame(maxWidth: .infinity)
+        Group {
+            if photo.isTrashed {
+                HStack(spacing: 8) {
+                    Button("恢复") {
+                        Task { await model.restorePhotos(ids: [photo.id]) }
+                    }
+                    .buttonStyle(PanelButtonStyle(prominent: true))
+                    .frame(maxWidth: .infinity)
 
-            if photo.folderID != nil {
-                Button("移出分类") {
-                    Task { await model.removePhotosFromFolders(ids: [photo.id]) }
+                    Button {
+                        model.presentDeletePhotos(ids: [photo.id])
+                    } label: {
+                        Label("永久删除", systemImage: "trash")
+                            .foregroundStyle(AppTheme.danger)
+                    }
+                    .buttonStyle(PanelButtonStyle())
+                    .help("永久删除媒体")
                 }
-                .buttonStyle(PanelButtonStyle())
-            }
+            } else {
+                HStack(spacing: 8) {
+                    Button("更换文件夹") {
+                        model.presentMoveSheet(photoIDs: [photo.id])
+                    }
+                    .buttonStyle(PanelButtonStyle())
+                    .frame(maxWidth: .infinity)
 
-            Button {
-                model.presentDeletePhotos(ids: [photo.id])
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(AppTheme.danger)
+                    if photo.folderID != nil {
+                        Button("移出分类") {
+                            Task { await model.removePhotosFromFolders(ids: [photo.id]) }
+                        }
+                        .buttonStyle(PanelButtonStyle())
+                    }
+
+                    Button {
+                        Task { await model.trashPhotos(ids: [photo.id]) }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(AppTheme.danger)
+                    }
+                    .buttonStyle(PanelButtonStyle())
+                    .help("移到废纸篓")
+                }
             }
-            .buttonStyle(PanelButtonStyle())
-            .help("删除媒体")
         }
         .padding(.horizontal, 18)
         .frame(height: 68)
@@ -528,7 +573,11 @@ private struct BatchInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(model.isMultiSelecting ? "多选媒体" : "批量操作")
+                Text(
+                    model.isTrashSelected
+                        ? (model.isMultiSelecting ? "废纸篓多选" : "废纸篓批量操作")
+                        : (model.isMultiSelecting ? "多选媒体" : "批量操作")
+                )
                     .font(.system(size: 13, weight: .bold))
                 Spacer()
                 Button {
@@ -550,16 +599,26 @@ private struct BatchInspector: View {
                     Circle()
                         .fill(AppTheme.accentSoft)
                         .frame(width: 66, height: 66)
-                    Image(systemName: ids.isEmpty ? "checkmark.circle" : "checkmark.circle.fill")
+                    Image(
+                        systemName: model.isTrashSelected
+                            ? (ids.isEmpty ? "trash" : "trash.fill")
+                            : (ids.isEmpty ? "checkmark.circle" : "checkmark.circle.fill")
+                    )
                         .font(.system(size: 28, weight: .medium))
                         .foregroundStyle(AppTheme.accent)
                 }
-                Text(ids.isEmpty ? "选择要一起处理的媒体" : "已选择 \(ids.count) 个媒体项目")
-                    .font(.system(size: 18, weight: .bold))
                 Text(
                     ids.isEmpty
-                        ? "直接点击照片、视频或 Live Photo 卡片即可勾选或取消，不需要按住 Command。"
-                        : "可以一次把它们放入同一个文件夹，或全部移出分类。"
+                        ? (model.isTrashSelected ? "选择要恢复或删除的媒体" : "选择要一起处理的媒体")
+                        : "已选择 \(ids.count) 个媒体项目"
+                )
+                    .font(.system(size: 18, weight: .bold))
+                Text(
+                    model.isTrashSelected
+                        ? "可以一次恢复所选媒体，或永久删除所选媒体。"
+                        : (ids.isEmpty
+                            ? "直接点击照片、视频或 Live Photo 卡片即可勾选或取消，不需要按住 Command。"
+                            : "可以一次把它们放入同一个文件夹，或全部移出分类。")
                 )
                     .font(.system(size: 12))
                     .foregroundStyle(AppTheme.textSoft)
@@ -567,27 +626,44 @@ private struct BatchInspector: View {
                     .padding(.horizontal, 18)
 
                 VStack(spacing: 8) {
-                    Button("一起放入文件夹") {
-                        model.presentMoveSheet(photoIDs: ids)
-                    }
-                    .buttonStyle(PanelButtonStyle(prominent: true))
-                    .frame(maxWidth: .infinity)
-                    .disabled(ids.isEmpty)
+                    if model.isTrashSelected {
+                        Button("恢复所选") {
+                            Task { await model.restorePhotos(ids: ids) }
+                        }
+                        .buttonStyle(PanelButtonStyle(prominent: true))
+                        .frame(maxWidth: .infinity)
+                        .disabled(ids.isEmpty)
 
-                    Button("移出分类") {
-                        Task { await model.removePhotosFromFolders(ids: ids) }
-                    }
-                    .buttonStyle(PanelButtonStyle())
-                    .frame(maxWidth: .infinity)
-                    .disabled(ids.isEmpty)
+                        Button("永久删除所选") {
+                            model.presentDeletePhotos(ids: ids)
+                        }
+                        .buttonStyle(PanelButtonStyle())
+                        .foregroundStyle(AppTheme.danger)
+                        .frame(maxWidth: .infinity)
+                        .disabled(ids.isEmpty)
+                    } else {
+                        Button("一起放入文件夹") {
+                            model.presentMoveSheet(photoIDs: ids)
+                        }
+                        .buttonStyle(PanelButtonStyle(prominent: true))
+                        .frame(maxWidth: .infinity)
+                        .disabled(ids.isEmpty)
 
-                    Button("删除所选媒体") {
-                        model.presentDeletePhotos(ids: ids)
+                        Button("移出分类") {
+                            Task { await model.removePhotosFromFolders(ids: ids) }
+                        }
+                        .buttonStyle(PanelButtonStyle())
+                        .frame(maxWidth: .infinity)
+                        .disabled(ids.isEmpty)
+
+                        Button("移到废纸篓") {
+                            Task { await model.trashPhotos(ids: ids) }
+                        }
+                        .buttonStyle(PanelButtonStyle())
+                        .foregroundStyle(AppTheme.danger)
+                        .frame(maxWidth: .infinity)
+                        .disabled(ids.isEmpty)
                     }
-                    .buttonStyle(PanelButtonStyle())
-                    .foregroundStyle(AppTheme.danger)
-                    .frame(maxWidth: .infinity)
-                    .disabled(ids.isEmpty)
                 }
                 .padding(.top, 10)
                 .padding(.horizontal, 20)
